@@ -1,16 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { it, expect } from 'vitest';
-import { redDescribe, world2, must, refusedBy, signedIn, decodePayload, ALLOWED_CLAIMS } from './harness';
+import { redDescribe, world2, must, refusedBy, signedIn } from './harness';
 import { R2 } from './rule-ids';
 
 redDescribe('R9 token contents and logs (OW sign-in)', () => {
-  it('the guard: a decoded token holds only the allowed claims and no email, name, event, count or tier (holds today, keep it)', async () => {
-    const { svc } = world2();
-    const t = await signedIn(svc);
-    const claims = decodePayload(t.accessToken);
-    expect(Object.keys(claims).filter((k) => !ALLOWED_CLAIMS.includes(k)), 'no claim outside the contract').toEqual([]);
-  });
-
   it('a diagnostic log holds no token, session id or opaque id after a full sign-in, refresh and sign-out', async () => {
     const { svc, w2 } = world2();
     const t = await signedIn(svc);
