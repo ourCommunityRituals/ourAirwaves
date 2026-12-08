@@ -59,7 +59,7 @@ redDescribe('R1 lifetimes and revocation (OW sign-in service)', () => {
     const t = await signedIn(svc);
     must(await svc.erasure.erase({ sub: t.sub }), 'the erasure');
     clock.advance(601);
-    refusedBy(await svc.verify(t.accessToken), 'tc.valid_after', 'the old token after the access lifetime');
+    refusedBy(await svc.verify(t.accessToken), 'tc.time', 'the old token after the access lifetime (expired: time is checked before valid-after, contract order)');
     clock.advance(60 * 60 * 24 * 30);
     refusedBy(await svc.signIn.attempt({ accountId: ACCOUNT.id, address: '203.0.113.9', credential: { kind: 'passkey', proof: 'valid' } }), R.erased, 'a sign-in as the erased id a month later');
     const entry = await svc.validAfter.entry(t.sub);
