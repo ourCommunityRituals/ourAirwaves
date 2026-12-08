@@ -15,16 +15,4 @@
 export { createIdentityService } from '../ow-signin/under-test';
 export { handle } from '../../../worker/index';
 
-const notBuilt = () => ({ ok: false as const, rule: 'not_built' });
-
-function deepStub(): any {
-  return new Proxy(function () {}, {
-    get: (_t, prop) => (prop === 'then' ? undefined : deepStub()),
-    apply: () => notBuilt(),
-  });
-}
-
-/** New surfaces, grouped as: web, logs, audit, brand, passkeys, recovery, legacy, serviceCredentials, page, debug. */
-export function createWave2(_svc: any, _deps: any): any {
-  return deepStub();
-}
+export { createWave2 } from '../../../worker/identity/wave2';

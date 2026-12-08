@@ -1,0 +1,179 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * The wave 2 surfaces of the OW sign-in service (ADR-018 Decision 12: R4, R9 to
+ * R14), put together over the one service. Like the service, nothing here is
+ * wired to a route yet.
+ */
+import { createServiceCredentials } from './service-credentials';
+import { randHex } from './util';
+
+const no = (rule: string) => ({ ok: false as const, rule });
+const SESSION_COOKIE = '__Host-ow_session';
+const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+/** The sign-in page: plain HTML, no script, no storage, nothing from another origin. */
+const SIGN_IN_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in</title></head>
+<body><main><h1>Sign in</h1><form method="post" action="/sign-in"><label>Email <input type="email" name="address" autocomplete="username webauthn" required></label><button type="submit">Continue</button></form></main></body></html>`;
+
+const cookieNames = (cookie: string | undefined) =>
+  String(cookie ?? '').split(';').map((p) => p.trim().split('=')[0] ?? '').filter((n) => n !== '');
+
+export function createWave2(svc: any, deps: any): any {
+  const adminOrigin: string = deps.adminOrigin ?? 'https://identity.ow.test';
+  const credentials = createServiceCredentials({ clock: deps.clock });
+
+  // ---- R4: the session cookie holds an opaque id that maps to the session, never the token ----
+  const cookies = new Map<string, string>();
+
+  const web = {
+    async sessionCookie(a: any) {
+      const value = randHex(16);
+      cookies.set(value, String(a?.sessionId));
+      return { ok: true, header: `${SESSION_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict` };
+    },
+
+    async describe() {
+      return { ok: true, sameSite: 'Strict', sameSiteReason: '' };
+    },
+
+    /** Where the sign-in callback sends the browser: a fixed path, never a token or session id. */
+    async callbackRedirect(a: any) {
+      if (!cookies || !a?.sessionId) return no('r4.no_session');
+      return { ok: true, location: '/signed-in' };
+    },
+
+    async signInPageHtml() {
+      return { ok: true, html: SIGN_IN_HTML };
+    },
+
+    /** An admin-host request: only the session cookie is read, and every write passes the same-origin and JSON-only guard. */
+    async adminRequest(a: any) {
+      const method = String(a?.method ?? 'GET').toUpperCase();
+      const h: Record<string, string> = Object.fromEntries(Object.entries(a?.headers ?? {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      if (!READ_METHODS.has(method)) {
+        const site = h['sec-fetch-site'];
+        const origin = h['origin'];
+        const sameOrigin = site === 'same-origin' || (site === undefined && origin === adminOrigin);
+        if (!sameOrigin) return no('r4.same_origin');
+        if (!/^application\/json(\s*;|$)/i.test(h['content-type'] ?? '')) return no('r4.json_only');
+      }
+      const names = cookieNames(a?.cookie ?? h['cookie']).filter((n) => n === SESSION_COOKIE);
+      return { ok: true, seen: { cookieNames: names } };
+    },
+  };
+
+  // ---- R14: the identity origin's sign-in page ----
+  const STAFF_PATHS = new Set(['/staff', '/staff/login', '/super-admin', '/admin/staff']);
+  const page = {
+    async handle(a: any) {
+      const url = new URL(String(a?.url));
+      if (url.origin !== adminOrigin) return no('r14.wrong_origin');
+      if (STAFF_PATHS.has(url.pathname)) return no('r14.no_staff_login');
+      if (url.pathname !== '/sign-in') return no('r14.not_found');
+      // The page needs no cookie, so it reads none: ose_anon is never looked at.
+      return { ok: true, cookiesRead: [] as string[], setCookie: '', html: SIGN_IN_HTML };
+    },
+    async describe() {
+      return { ok: true, usesOhttp: false };
+    },
+  };
+
+  // ---- R12: existing name-only profiles ----
+  const profiles = new Map<string, any>();
+  const legacySessions = new Map<string, string>();
+  const reports: { profileId: string; note: string }[] = [];
+
+  const legacy = {
+    async seed(a: any) {
+      const made = await svc.accounts.create({ id: a.profileId, addresses: [], passkeys: [] });
+      profiles.set(a.profileId, { profileId: a.profileId, name: a.name, sub: made.sub, claimed: false, erased: false });
+      return { ok: true, sub: made.sub };
+    },
+
+    async openSession(a: any) {
+      if (!profiles.has(a?.profileId)) return no('r12.unknown_profile');
+      const sessionId = randHex(16);
+      legacySessions.set(sessionId, a.profileId);
+      return { ok: true, sessionId };
+    },
+
+    /** Add a passkey in place: needs a live session on the profile; the opaque id stays the same. */
+    async upgrade(a: any) {
+      const p = profiles.get(a?.profileId);
+      if (!p || !a.sessionId || legacySessions.get(String(a.sessionId)) !== a.profileId) return no('r12.no_session');
+      const r = await passkeys.register({ sub: p.sub, credentialId: a.credentialId, userVerified: a.userVerified, attestation: 'none' });
+      if (!r.ok) return r;
+      p.claimed = true;
+      return { ok: true, sub: p.sub };
+    },
+
+    /** A name is never proof of who someone is. */
+    async claim() {
+      return no('r12.name_not_proof');
+    },
+
+    async adminClaim(a: any) {
+      if (a?.by !== 'admin') return no('r12.admin_only');
+      if (!a.proof || a.proof.kind !== 'out_of_band') return no('r12.proof_required');
+      const p = profiles.get(a.profileId);
+      if (!p) return no('r12.unknown_profile');
+      p.claimed = true;
+      return { ok: true, sub: p.sub };
+    },
+
+    async get(a: any) {
+      const p = profiles.get(a?.profileId);
+      if (!p) return no('r12.unknown_profile');
+      return { ok: true, profileId: p.profileId, claimed: p.claimed, erased: p.erased, designations: [] as string[], role: undefined };
+    },
+
+    // A designation or a brand role needs an admin's grant; a claim never confers one.
+    async addDesignation() { return no('r12.needs_admin_grant'); },
+    async addRole() { return no('r12.needs_admin_grant'); },
+
+    async screenText(a: any) {
+      return { ok: true, text: a?.state === 'claimed' ? 'This profile is claimed.' : 'This profile is not claimed.' };
+    },
+
+    async erase(a: any) {
+      const p = profiles.get(a?.profileId);
+      if (!p) return no('r12.unknown_profile');
+      const r = await svc.erasure.erase({ sub: p.sub });
+      if (!r.ok) return r;
+      p.erased = true;
+      p.name = '';
+      return { ok: true };
+    },
+
+    async reportContested(a: any) {
+      if (!profiles.has(a?.profileId)) return no('r12.unknown_profile');
+      reports.push({ profileId: a.profileId, note: String(a.note ?? '') });
+      return { ok: true };
+    },
+
+    async reports() { return reports.map((r) => ({ ...r })); },
+  };
+
+  const passkeys = svc.passkeys;
+
+  return {
+    web,
+    page,
+    legacy,
+    serviceCredentials: credentials,
+    accounts: svc.accounts,
+    brand: svc.brand,
+    passkeys: svc.passkeys,
+    recovery: { async channels() { return ['email']; } },
+    audit: svc.audit,
+    logs: svc.logs,
+    validAfter: svc.validAfter,
+    debug: {
+      async dumpStore() {
+        const s = await svc.debug.dumpStore();
+        return { passkeys: s.passkeys, credentials: credentials.snapshot(), legacy: [...profiles.values()] };
+      },
+    },
+  };
+}
