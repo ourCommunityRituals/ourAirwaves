@@ -1,0 +1,23 @@
+/** Rule ids wave 2 names. PROPOSED; Jon and Bloodraven confirm. */
+export const R2 = {
+  sameOrigin: 'r4.same_origin',
+  jsonOnly: 'r4.json_only',
+  appendOnly: 'r9.append_only',
+  clientBrand: 'r10.client_brand',
+  notMember: 'r10.not_member',
+  brandHost: 'r10.host',
+  userVerification: 'r11.user_verification',
+  attestation: 'r11.attestation',
+  noSms: 'r11.no_sms',
+  noSession: 'r12.no_session',
+  nameNotProof: 'r12.name_not_proof',
+  needsAdminGrant: 'r12.needs_admin_grant',
+  proofRequired: 'r12.proof_required',
+  adminOnly: 'r12.admin_only',
+  scope: 'r13.scope',
+  expired: 'r13.expired',
+  twoLive: 'r13.two_live',
+  revoked: 'r13.revoked',
+  badCredential: 'r13.bad_credential',
+  noStaffLogin: 'r14.no_staff_login',
+} as const;
