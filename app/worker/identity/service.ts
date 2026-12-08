@@ -243,17 +243,7 @@ export function createIdentityService(deps: any): any {
         validAfter: typeof sub === 'string' ? readStamp(sub) : undefined,
         ...over,
       } as any;
-      const r = await verifyToken(token, ctx);
-      // A token that is both expired and older than the stamp answers as revoked, so an
-      // erased id reads as erased long after the access lifetime. Signature is checked first.
-      if (!r.ok && r.rule === 'tc.time' && typeof ctx.validAfter === 'number') {
-        const iat = JSON.parse(atob(String(token).split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))).iat;
-        if (typeof iat === 'number' && iat <= ctx.validAfter) {
-          const again = await verifyToken(token, { ...ctx, now: iat });
-          if (!again.ok && again.rule === 'tc.valid_after') return again;
-        }
-      }
-      return r;
+      return verifyToken(token, ctx);
     },
 
     sessions: {
