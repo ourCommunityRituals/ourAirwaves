@@ -27,7 +27,7 @@ redDescribe('R14 staff and the sign-in page (OW sign-in)', () => {
     const { w2 } = world2();
     const page = must(await w2.web.signInPageHtml(), 'serve the sign-in page');
     const html = String(page.html ?? 'unreadable');
-    const outside = [...html.matchAll(/<(?:script|link)[^>]+(?:src|href)=["'](https?:\/\/[^"']+)["']/gi)].map((m) => m[1]!).filter((u) => !u.startsWith(ORIGIN));
+    const outside = [...html.matchAll(/<(?:script|link)[^>]+(?:src|href)=["'](https?:\/\/[^"']+)["']/gi)].map((m) => m[1]!).filter((u) => new URL(u).origin !== ORIGIN);
     expect.soft(typeof page.html, 'the page is served as text').toBe('string');
     expect.soft(outside, 'no outside script or style on the sign-in page').toEqual([]);
   });
