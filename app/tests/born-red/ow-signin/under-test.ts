@@ -24,14 +24,4 @@ export async function loadProductionKeySet(_side: 'ow' | 'ose'): Promise<any> {
   return notBuilt();
 }
 
-// Any property read gives another stub; any call answers not_built; awaiting is safe.
-function deepStub(): any {
-  return new Proxy(function () {}, {
-    get: (_t, prop) => (prop === 'then' ? undefined : deepStub()),
-    apply: () => notBuilt(),
-  });
-}
-
-export function createIdentityService(_deps: any): any {
-  return deepStub();
-}
+export { createIdentityService } from '../../../worker/identity/service';
