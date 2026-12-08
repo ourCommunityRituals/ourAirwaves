@@ -16,6 +16,7 @@
     "budget": "node scripts/check-budget.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:red": "RED_FIRST=1 vitest run -c vitest.red.config.ts",
     "ci": "npm run rails:check && npm run typecheck && npm test && npm run build && npm run budget"
   },
   "dependencies": {
