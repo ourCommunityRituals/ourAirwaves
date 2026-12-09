@@ -66,7 +66,9 @@ export function createIdentityService(deps: any): any {
   const enrolLinks = new Map<string, { sub: string; issuedAt: number; used: boolean }>();
   const backupSets = new Map<string, any[]>();
   const backupGeneration = new Map<string, number>();
-  const pendingOwner = new Map<string, number>();
+  const pendingOwner = new Map<string, { since: number; secretHash: string; cancelHash: string }>();
+  const proofs = new Map<string, { accountId: string; at: number }>();
+  const BRAND_HOSTS: Record<string, string> = deps.brandHosts ?? { 'brand-a.ow.test': 'brand-a', 'brand-b.ow.test': 'brand-b', 'brand-c.ow.test': 'brand-c' };
   const counts = new Map<string, number>();
   const auditRows: { sub: string; role: string; at: number; event: string }[] = [];
   const diagnostics: { event: string; at: number }[] = [];
@@ -202,7 +204,12 @@ export function createIdentityService(deps: any): any {
       async checkRequest(a: any) {
         const over: Record<string, unknown> = {};
         if (a?.requestBrand !== undefined) over.requestBrand = a.requestBrand;
-        if (a?.host !== undefined) over.requestBrand = String(a.host).split('.')[0];
+        if (a?.host !== undefined) {
+          // The brand comes from the reviewed host table, never from the host's first label.
+          const brand = Object.prototype.hasOwnProperty.call(BRAND_HOSTS, String(a.host).toLowerCase()) ? BRAND_HOSTS[String(a.host).toLowerCase()] : undefined;
+          if (brand === undefined) return no('r10.host');
+          over.requestBrand = brand;
+        }
         const r = await service.verify(a.token, over);
         if (!r.ok && a?.host !== undefined && r.rule === 'tc.brand') return no('r10.host');
         return r;
@@ -266,6 +273,11 @@ export function createIdentityService(deps: any): any {
         if (!present(a.codeChallenge) || a.codeChallengeMethod !== 'S256') return no('r3.pkce');
         const acct = account(a.accountId);
         if (!acct || erased.has(acct.id)) return no('r3.account');
+        // A code is issued only on the back of a successful attempt: the one-use proof it returned.
+        const ph = await sha256(String(a.proof ?? ''));
+        const proof = proofs.get(ph);
+        if (!proof || proof.accountId !== acct.id || clock.now() - proof.at >= CODE_TTL) return no('r3.no_proof');
+        proofs.delete(ph);
         const code = b64url(rand(32));
         codes.set(await sha256(code), {
           clientId: a.clientId, redirectUri: a.redirectUri, challenge: a.codeChallenge,
@@ -276,13 +288,16 @@ export function createIdentityService(deps: any): any {
       },
 
       async exchange(a: any) {
-        const row = codes.get(await sha256(String(a?.code ?? '')));
+        // Every await comes first; the checks and the spend are one synchronous block, so two parallel calls cannot both win.
+        const codeHash = await sha256(String(a?.code ?? ''));
+        const verifierHash = present(a?.codeVerifier) ? await sha256b64(a.codeVerifier) : undefined;
+        const row = codes.get(codeHash);
         if (!row) return no('r3.code_unknown');
         if (row.used) return no('r3.code_used');
         if (clock.now() - row.issuedAt >= CODE_TTL) return no('r3.code_expired');
         if (a.clientId !== row.clientId || a.redirectUri !== row.redirectUri) return no('r3.code_binding');
         if (a.state !== row.state) return no('r3.state');
-        if (!present(a.codeVerifier) || !same(await sha256b64(a.codeVerifier), row.challenge)) return no('r3.pkce');
+        if (verifierHash === undefined || !same(verifierHash, row.challenge)) return no('r3.pkce');
         row.used = true;
         const acct = account(row.accountId);
         if (!acct) return no('r1.erased');
@@ -308,14 +323,19 @@ export function createIdentityService(deps: any): any {
         if (!acct && erased.has(String(a.accountId))) { refund(key); return no('r1.erased'); }
         if (acct && (await verifyCredential(a.credential, acct))) {
           refund(key);
-          return { ok: true, sub: acct.sub };
+          const proof = b64url(rand(32));
+          proofs.set(await sha256(proof), { accountId: acct.id, at: clock.now() });
+          return { ok: true, sub: acct.sub, proof };
         }
         return no('r6.bad_credential');
       },
     },
 
     async refresh(a: any) {
+      // Awaits first (the presented hash and the next token's hash); the checks and the rotation are one synchronous block.
       const h = await sha256(String(a?.refreshToken ?? ''));
+      const next = b64url(rand(32));
+      const nextHash = await sha256(next);
       const family = families.get(refreshIndex.get(h) ?? '');
       if (!family) return no('r1.refresh_unknown');
       if (family.ended) return no('r1.session_ended');
@@ -326,8 +346,10 @@ export function createIdentityService(deps: any): any {
       if (!acct) return no('r1.erased');
       diag('refresh');
       const iat = issueTime(family.sub);
-      const refreshToken = await newRefresh(family, iat);
-      return { ok: true, sub: family.sub, sessionId: family.id, expiresIn: ACCESS_TTL, accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken };
+      family.current = nextHash;
+      family.issuedAt.set(nextHash, iat);
+      refreshIndex.set(nextHash, family.id);
+      return { ok: true, sub: family.sub, sessionId: family.id, expiresIn: ACCESS_TTL, accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken: next };
     },
 
     async verify(token: string, over: Record<string, unknown> = {}) {
@@ -338,7 +360,8 @@ export function createIdentityService(deps: any): any {
         side: 'ow', app: 'ow', now: clock.now(), issuer,
         keySet: { [kid]: jwk },
         validAfter: typeof sub === 'string' ? readStamp(sub) : undefined,
-        ...over,
+        // The caller may name the request's brand and nothing else: not the keys, clock, stamp or issuer.
+        ...(over.requestBrand !== undefined ? { requestBrand: over.requestBrand } : {}),
       } as any;
       return verifyToken(token, ctx);
     },
@@ -422,7 +445,7 @@ export function createIdentityService(deps: any): any {
 
     /** The "tokens valid after" store. set() writes the store only, as another instance would. */
     validAfter: {
-      async set(a: any) { stamps.set(a.sub, a.at); return { ok: true }; },
+      async set(a: any) { setStamp(a.sub, a.at); return { ok: true }; },
       async entry(sub: string) { return stamps.has(sub) ? { sub, validAfter: stamps.get(sub)! } : undefined; },
     },
 
@@ -463,17 +486,34 @@ export function createIdentityService(deps: any): any {
 
       async start(a: any) {
         const acct = [...accounts.values()].find((x) => x.addresses.includes(a?.address));
-        if (!acct) { await sleep(250); return { ok: true, status: 'waiting' }; }
+        if (!acct) { await sleep(250); return { ok: true, status: 'waiting', secret: b64url(rand(32)) }; }
         return startOwner(acct);
       },
 
+      /** Completes only for the caller who started: the secret from start, hashed here, must match. */
       async complete(a: any) {
         const acct = account(a?.sub);
-        const since = acct ? pendingOwner.get(acct.sub) : undefined;
-        if (!acct || since === undefined) return no('r5.no_recovery');
-        if (clock.now() - since < OWNER_DELAY) return no('r5.delay');
+        const p = acct ? pendingOwner.get(acct.sub) : undefined;
+        if (!acct || p === undefined) return no('r5.no_recovery');
+        if (!same(await sha256(String(a?.secret ?? '')), p.secretHash)) return no('r5.secret');
+        if (pendingOwner.get(acct.sub) !== p) return no('r5.no_recovery');
+        if (clock.now() - p.since < OWNER_DELAY) return no('r5.delay');
         pendingOwner.delete(acct.sub);
         return service.recovery.completeOwner({ sub: acct.sub });
+      },
+
+      /** Ends the wait. Allowed with the cancel secret from a notice, or a valid passkey that is on the account. */
+      async cancel(a: any) {
+        const acct = account(a?.sub);
+        const p = acct ? pendingOwner.get(acct.sub) : undefined;
+        if (!acct || !p) return no('r5.cancel_refused');
+        let allowed = false;
+        if (a.secret !== undefined) allowed = same(await sha256(String(a.secret)), p.cancelHash);
+        else if (a.credential !== undefined) allowed = acct.passkeys.includes(String(a.credential?.credentialId)) && !!(await verifyCredential(a.credential, acct));
+        if (!allowed || pendingOwner.get(acct.sub) !== p) return no('r5.cancel_refused');
+        pendingOwner.delete(acct.sub);
+        diag('recovery_cancel');
+        return { ok: true };
       },
 
       /** The effect of a finished owner recovery. Routes call complete(), which enforces the delay. */
@@ -547,10 +587,16 @@ export function createIdentityService(deps: any): any {
   }
 
   async function startOwner(acct: any) {
-    if (!pendingOwner.has(acct.sub)) pendingOwner.set(acct.sub, clock.now());
-    for (const to of acct.addresses) await mailer.send({ to, kind: 'recovery_notice' });
+    // The requester's secret is stored only if no recovery is pending: a second start cannot take the first one over.
+    const secret = b64url(rand(32));
+    const cancel = b64url(rand(32));
+    const secretHash = await sha256(secret);
+    const cancelHash = await sha256(cancel);
+    const fresh = !pendingOwner.has(acct.sub);
+    if (fresh) pendingOwner.set(acct.sub, { since: clock.now(), secretHash, cancelHash });
+    for (const to of acct.addresses) await mailer.send({ to, kind: 'recovery_notice', secret: fresh ? cancel : undefined });
     for (const target of acct.passkeys) await notifier.notify({ kind: 'passkey', target });
-    return { ok: true, status: 'waiting' };
+    return { ok: true, status: 'waiting', secret };
   }
 
   return service;
