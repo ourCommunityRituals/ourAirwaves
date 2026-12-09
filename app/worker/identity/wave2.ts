@@ -121,19 +121,22 @@ export function createWave2(svc: any, deps: any): any {
   const profiles = new Map<string, any>();
   const legacySessions = new Map<string, string>();
   const reports: { profileId: string; note: string }[] = [];
-  const pending = new Map<string, { profileId: string; address: string; starterSub: string }>();
+  const pending = new Map<string, { profileId: string; address: string; starterSub: string; starterPerson: unknown; starterAddresses: string[]; at: number }>();
+  const CLAIM_SECONDS = 24 * 60 * 60;
+  const MAX_PENDING = 20;
+  const heldBy = (addresses: string[], address: string) => addresses.some((x) => x.toLowerCase() === address.trim().toLowerCase());
 
   /** A live session whose account holds the platform profile-recovery role. */
   const recoverer = async (sessionId: unknown): Promise<any> => {
     const live = sessionId ? await svc.sessions.alive({ sessionId: String(sessionId) }) : undefined;
     if (!live?.alive) return no('r12.no_session');
     if (!live.platformRoles.includes('profile_recovery')) return no('r12.recovery_role');
-    return { ok: true, sub: live.sub };
+    return { ok: true, sub: live.sub, person: live.personId, addresses: live.addresses as string[] };
   };
 
   const legacy = {
     async seed(a: any) {
-      const made = await svc.accounts.create({ id: a.profileId, addresses: [], passkeys: [] });
+      const made = await svc.accounts.create({ id: a.profileId, addresses: [...(a.contacts ?? [])], passkeys: [] });
       profiles.set(a.profileId, { profileId: a.profileId, name: a.name, sub: made.sub, claimed: false, erased: false });
       return { ok: true, sub: made.sub };
     },
@@ -181,8 +184,12 @@ export function createWave2(svc: any, deps: any): any {
       if (!a.proof || a.proof.kind !== 'out_of_band' || String(a.proof.note ?? '').trim() === '' || String(a?.address ?? '').trim() === '') return no('r12.proof_required');
       const p = profiles.get(a.profileId);
       if (!p) return no('r12.unknown_profile');
+      if (heldBy(who.addresses, String(a.address))) return no('r12.address_is_staff');
+      const now = deps.clock.now();
+      for (const [k, c] of pending) if (now - c.at >= CLAIM_SECONDS) pending.delete(k);
+      if (pending.size >= MAX_PENDING) return no('r12.too_many_pending');
       const claimId = randHex(16);
-      pending.set(claimId, { profileId: a.profileId, address: String(a.address), starterSub: who.sub });
+      pending.set(claimId, { profileId: a.profileId, address: String(a.address), starterSub: who.sub, starterPerson: who.person, starterAddresses: who.addresses, at: now });
       await svc.audit.record({ sub: who.sub, role: 'profile_recovery', event: 'admin_claim' });
       return { ok: true, pending: true, claimId, adminSub: who.sub };
     },
@@ -193,7 +200,9 @@ export function createWave2(svc: any, deps: any): any {
       if (!who.ok) return who;
       const c = pending.get(String(a?.claimId));
       if (!c) return no('r12.unknown_claim');
-      if (c.starterSub === who.sub) return no('r12.same_person');
+      if (deps.clock.now() - c.at >= CLAIM_SECONDS) { pending.delete(String(a.claimId)); return no('r12.claim_expired'); }
+      if (c.starterSub === who.sub || (who.person !== undefined && c.starterPerson === who.person)) return no('r12.same_person');
+      if (heldBy(who.addresses, c.address) || heldBy(c.starterAddresses, c.address)) return no('r12.address_is_staff');
       const p = profiles.get(c.profileId);
       if (!p) return no('r12.unknown_profile');
       pending.delete(String(a.claimId));

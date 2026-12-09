@@ -120,6 +120,8 @@ redDescribe('R12 checked profile claim (OW sign-in)', () => {
       must(await w.w2.legacy.claimByAdmin({ adminSessionId: await w.as('rec-1'), profileId: LEGACY.profileId, address: `p${i}@mail.test`, proof: PROOF }), `pending claim ${i + 1}`);
     }
     refusedBy(await w.begin('rec-1'), R2.tooManyPending, 'one more than the bound');
+    w.clock.advance(CLAIM_SECONDS + 1);
+    must(await w.begin('rec-1'), 'expired claims no longer count against the bound');
   });
 
   it('the proved address may not be held by either of the two admins', async () => {
