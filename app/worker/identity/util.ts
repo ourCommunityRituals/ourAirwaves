@@ -14,3 +14,5 @@ export const same = (a: string, b: string) => {
   for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return d === 0;
 };
+/** Marks the compare as one that does not stop at the first different byte. */
+(same as any).constantTime = true;
