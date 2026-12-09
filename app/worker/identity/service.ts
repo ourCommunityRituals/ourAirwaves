@@ -343,7 +343,12 @@ export function createIdentityService(deps: any): any {
       /** Whether a session is still live in the service: not ended, not reused, not erased. */
       async alive(a: any) {
         const f = families.get(a?.sessionId);
-        return { ok: true, alive: !!f && !f.ended && !!account(f.sub) };
+        if (!f || f.ended || !account(f.sub)) return { ok: true, alive: false };
+        // The R1 stamp (erasure, role change, lost passkey) ends every session issued before it.
+        const stamp = stampOf(f.sub);
+        const latest = Math.max(...f.issuedAt.values());
+        if (stamp !== undefined && latest <= stamp) return { ok: true, alive: false };
+        return { ok: true, alive: true, role: f.member?.role ?? account(f.sub)?.role };
       },
 
       async end(a: any) {

@@ -13,7 +13,10 @@ const ADMIN_ABSOLUTE = 8 * 60 * 60;
 const BOSS = { id: 'boss-1', memberships: [{ brand: 'brand-a', role: 'admin' }], addresses: ['boss@mail.test'] };
 const cookieValue = (header: string) => String(header).split(';')[0]!.split('=').slice(1).join('=');
 
-async function open(world: ReturnType<typeof world2>, who: any = ACCOUNT) {
+// The 30 minute / 12 hour limits are for non-admin sessions; ACCOUNT itself is a brand admin.
+const MEMBER = { ...ACCOUNT, id: 'member-1', role: 'read_only' as const };
+
+async function open(world: ReturnType<typeof world2>, who: any = MEMBER) {
   const t = await signedIn(world.svc, who);
   const c = must(await world.w2.web.sessionCookie({ sessionId: t.sessionId }), 'issue the session cookie');
   return { t, value: cookieValue(c.header), header: String(c.header) };

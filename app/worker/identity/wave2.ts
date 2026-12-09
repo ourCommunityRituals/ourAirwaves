@@ -15,9 +15,9 @@ const SAME_SITE_REASONS: Record<string, string> = {
   Lax: 'Lax: the cookie must ride the top-level sign-in return redirect from another site.',
 };
 const buildSessionCookie = (value: string) => `${SESSION_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=${SAME_SITE}`;
-/** Cookie lifetimes (proposed; Jon confirms): idle 30 minutes, absolute 12 hours. */
-const IDLE_SECONDS = 30 * 60;
-const ABSOLUTE_SECONDS = 12 * 60 * 60;
+/** Cookie lifetimes (Jon, 9 Dec): idle 30 minutes and absolute 12 hours; brand admin and owner sessions idle 15 minutes and absolute 8 hours. Never read from a request. */
+const LIMITS = { member: { idle: 30 * 60, absolute: 12 * 60 * 60 }, boss: { idle: 15 * 60, absolute: 8 * 60 * 60 } };
+const BOSS_ROLES = new Set(['admin', 'owner']);
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** The sign-in page: plain HTML, no script, no storage, nothing from another origin. */
@@ -49,10 +49,11 @@ export function createWave2(svc: any, deps: any): any {
       const c = cookies.get(v);
       if (!c) return no('r4.unknown_cookie');
       const now = deps.clock.now();
-      if (now - c.createdAt >= ABSOLUTE_SECONDS) { cookies.delete(v); return no('r4.absolute'); }
-      if (now - c.lastSeen >= IDLE_SECONDS) { cookies.delete(v); return no('r4.idle'); }
       const live = await svc.sessions.alive({ sessionId: c.sessionId });
       if (!live.alive) { cookies.delete(v); return no('r4.session_ended'); }
+      const limit = BOSS_ROLES.has(String(live.role)) ? LIMITS.boss : LIMITS.member;
+      if (now - c.createdAt >= limit.absolute) { cookies.delete(v); return no('r4.absolute'); }
+      if (now - c.lastSeen >= limit.idle) { cookies.delete(v); return no('r4.idle'); }
       c.lastSeen = now;
       return { ok: true, sessionId: c.sessionId };
     },
