@@ -9,9 +9,12 @@ export const sha256 = async (s: string) => hex(new Uint8Array(await crypto.subtl
 export const sha256b64 = async (s: string) => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s))));
 
 /** Constant-time string comparison (length is folded in, never short-circuits on content). */
-export const same = (a: string, b: string) => {
+export const same = (a: string, b: string, steps?: { n: number }) => {
   let d = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+    if (steps) steps.n++;
+  }
   return d === 0;
 };
 /** Marks the compare as one that does not stop at the first different byte. */

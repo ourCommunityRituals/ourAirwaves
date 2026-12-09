@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Hardening item 1: what the service says about itself is read off the real code, not typed in.
 import { it, expect } from 'vitest';
+import { same } from '../../../worker/identity/util';
 import { redDescribe, world2, must, signedIn } from './harness';
 
 const attrs = (h: string) => h.split(';').map((p) => p.trim());
@@ -36,5 +37,21 @@ redDescribe('descriptions come from the real builders (OW sign-in)', () => {
     expect.soft(d.store).toBe('secret_store');
     expect.soft(d.compare).toBe('constant_time');
     expect.soft(d.probed, 'the answer says it came from a probe').toBe(true);
+  });
+
+  it('the compare does the same work wherever two equal-length strings first differ (counted steps, not time)', () => {
+    const a = 'a'.repeat(32);
+    const first = { n: 0 };
+    const last = { n: 0 };
+    expect.soft(same(a, 'b' + 'a'.repeat(31), first)).toBe(false);
+    expect.soft(same(a, 'a'.repeat(31) + 'b', last)).toBe(false);
+    expect.soft(first.n, 'differing at byte 0 costs the full loop').toBe(32);
+    expect.soft(last.n, 'differing at the last byte costs the same').toBe(first.n);
+  });
+
+  it('the reason names the SameSite it describes', async () => {
+    const { w2 } = world2();
+    const d = await w2.web.describe();
+    expect.soft(String(d.sameSiteReason).startsWith(d.sameSite), 'the reason starts with the value').toBe(true);
   });
 });
