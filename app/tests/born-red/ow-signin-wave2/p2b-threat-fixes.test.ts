@@ -15,16 +15,28 @@ redDescribe('P2b threat fixes (OW sign-in)', () => {
     const a = must(await w.svc.accounts.create({ ...PLAIN }), 'create an account');
     refusedBy(await w.svc.accounts.create({ id: a.sub, brand: 'brand-a', role: 'read_only' }), 'r1.id_taken', 'a new account whose id is the first account\'s sub');
     refusedBy(await w.svc.accounts.createMulti({ id: a.sub, memberships: [] }), 'r1.id_taken', 'the same through createMulti');
-    let n = 0;
+    const draws: string[] = ['fresh-sub-0-0123456789abcdef'];
     const svc = createIdentityService({
       clock: w.clock, mailer: { send: () => {} }, notifier: { notify: () => {} }, sleep: async () => {},
-      // The first two draws collide: one with the id being created, one with an id already held.
-      newSub: () => { n++; return n === 1 ? 'taken-id' : n === 2 ? 'taken-id' : n === 3 ? 'other-id' : `fresh-sub-${n}-0123456789abcdef`; },
+      newSub: () => draws.shift() ?? `fresh-sub-x-${draws.length}-0123456789abcdef`,
     });
-    must(await svc.accounts.create({ id: 'other-id', brand: 'brand-a', role: 'read_only' }), 'an account with id "other-id" (its sub is drawn after the collisions)');
+    must(await svc.accounts.create({ id: 'other-id', brand: 'brand-a', role: 'read_only' }), 'an account with id "other-id"');
+    // The first draw equals the id being created, the second equals an id already held.
+    draws.push('taken-id', 'other-id', 'fresh-sub-1-0123456789abcdef');
     const first = must(await svc.accounts.create({ id: 'taken-id', brand: 'brand-a', role: 'read_only' }), 'an account whose id the first draw equals');
     expect.soft(first.sub, 'a sub is never the account\'s own id').not.toBe('taken-id');
     expect.soft(first.sub, 'and never an id already held').not.toBe('other-id');
+  });
+
+  it('item 9: a generator that only repeats a held sub makes the create refuse, in both creators', async () => {
+    const w = world2();
+    const svc = createIdentityService({
+      clock: w.clock, mailer: { send: () => {} }, notifier: { notify: () => {} }, sleep: async () => {},
+      newSub: () => 'dup-dup-dup-dup-dup-dup-dup-dup',
+    });
+    must(await svc.accounts.create({ id: 'g1', brand: 'brand-a', role: 'read_only' }), 'the first account takes the draw');
+    refusedBy(await svc.accounts.create({ id: 'g2', brand: 'brand-a', role: 'read_only' }), 'r1.id_taken', 'create when every draw is held');
+    refusedBy(await svc.accounts.createMulti({ id: 'g3', memberships: [] }), 'r1.id_taken', 'createMulti when every draw is held');
   });
 
   // ---- 13: erased and unknown read the same; erasure leaves nothing behind ----
