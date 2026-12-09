@@ -11,7 +11,9 @@ const LEGACY = { profileId: 'legacy-9', name: 'DJ Example' };
 const ADDRESS = 'dj.example@mail.test';
 const PROOF = { kind: 'out_of_band', note: 'checked by phone on 9 Dec' };
 const ENROL_SECONDS = 900;
-const mk = (id: string, platformRoles: string[], role = 'read_only') => ({ id, platformRoles, memberships: [{ brand: 'brand-a', role }], addresses: [`${id}@mail.test`] });
+const CLAIM_SECONDS = 24 * 60 * 60;
+const MAX_PENDING = 20;
+const mk = (id: string, platformRoles: string[], role = 'read_only') => ({ id, personId: `person-${id}`, platformRoles, memberships: [{ brand: 'brand-a', role }], addresses: [`${id}@mail.test`] });
 
 async function setup() {
   const w = world2();
@@ -106,5 +108,48 @@ redDescribe('R12 checked profile claim (OW sign-in)', () => {
     refusedBy(late, R2.enrolLink, 'an expired link');
     expect.soft(JSON.stringify(late), 'an expired link reads the same as a wrong one').toBe(JSON.stringify(bad));
     expect(clock).toBeDefined();
+  });
+
+  it('a pending claim expires after 24 hours, and the number of pending claims is bounded', async () => {
+    const { w2, clock, as, begin } = await setup();
+    const started = must(await begin('rec-1'), 'start');
+    clock.advance(CLAIM_SECONDS + 1);
+    refusedBy(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: started.claimId }), R2.claimExpired, 'confirming a claim a day later');
+    const w = await setup();
+    for (let i = 0; i < MAX_PENDING; i++) {
+      must(await w.w2.legacy.claimByAdmin({ adminSessionId: await w.as('rec-1'), profileId: LEGACY.profileId, address: `p${i}@mail.test`, proof: PROOF }), `pending claim ${i + 1}`);
+    }
+    refusedBy(await w.begin('rec-1'), R2.tooManyPending, 'one more than the bound');
+    w.clock.advance(CLAIM_SECONDS + 1);
+    must(await w.begin('rec-1'), 'expired claims no longer count against the bound');
+  });
+
+  it('the proved address may not be held by either of the two admins', async () => {
+    const { w2, as } = await setup();
+    const ok = { profileId: LEGACY.profileId, proof: PROOF };
+    refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: await as('rec-1'), address: 'rec-1@mail.test' }), R2.staffAddress, 'the starter\'s own address');
+    const started = must(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: await as('rec-1'), address: 'rec-2@mail.test' }), 'an address the starter does not hold (the base case for the starter)');
+    refusedBy(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: started.claimId }), R2.staffAddress, 'the confirmer holding the proved address');
+  });
+
+  it('confirming a claim notifies every contact already on the profile, as owner recovery does', async () => {
+    const w = world2();
+    must(await w.w2.legacy.seed({ profileId: 'legacy-contacts', name: 'DJ Old', contacts: ['old@mail.test'] }), 'seed a profile with a contact');
+    for (const a of [mk('rec-1', ['profile_recovery']), mk('rec-2', ['profile_recovery'])]) must(await w.svc.accounts.createMulti(a), `create ${a.id}`);
+    const as = async (id: string) => must(await w.svc.brand.signIn({ accountId: id, brand: 'brand-a' }), `sign ${id} in`).sessionId as string;
+    const started = must(await w.w2.legacy.claimByAdmin({ adminSessionId: await as('rec-1'), profileId: 'legacy-contacts', address: ADDRESS, proof: PROOF }), 'start');
+    expect.soft(w.outbox.some((m) => m.kind === 'claim_notice'), 'no notice at the start').toBe(false);
+    must(await w.w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: started.claimId }), 'confirm');
+    const notice = w.outbox.find((m) => m.kind === 'claim_notice');
+    expect.soft(notice?.to, 'the old contact is told').toBe('old@mail.test');
+    expect.soft(notice?.secret, 'the notice carries no secret').toBeUndefined();
+  });
+
+  it('one person, one account in the role: a second account for the same person cannot be granted it', async () => {
+    const { svc } = await setup();
+    const twin = { id: 'rec-1-twin', personId: 'person-rec-1', platformRoles: ['profile_recovery'], memberships: [{ brand: 'brand-a', role: 'read_only' }], addresses: ['twin@mail.test'] };
+    refusedBy(await svc.accounts.createMulti(twin), R2.onePerPerson, 'a second account for the same person holding the role');
+    must(await svc.accounts.createMulti({ ...twin, platformRoles: [] }), 'the same account without the role (the base case)');
+    refusedBy(await svc.roles.grantPlatform({ sub: (await svc.accounts.createMulti({ ...twin, id: 'rec-1-twin' })).sub, role: 'profile_recovery' }), R2.onePerPerson, 'granting it afterwards');
   });
 });

@@ -149,8 +149,9 @@ export function createIdentityService(deps: any): any {
       async createMulti(a: any) {
         const existing = account(a?.id);
         if (existing) return { ok: true, sub: existing.sub };
+        for (const role of a.platformRoles ?? []) if (holdsElsewhere(a.personId, role, undefined)) return no('r12.one_account_per_person');
         const sub = randHex(16);
-        accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], platformRoles: [...(a.platformRoles ?? [])], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
+        accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], personId: a.personId, platformRoles: [...(a.platformRoles ?? [])], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
         bySub.set(sub, a.id);
         return { ok: true, sub };
       },
@@ -351,7 +352,7 @@ export function createIdentityService(deps: any): any {
         const stamp = stampOf(f.sub);
         const latest = Math.max(...f.issuedAt.values());
         if (stamp !== undefined && latest <= stamp) return { ok: true, alive: false };
-        return { ok: true, alive: true, sub: f.sub, role: f.member?.role ?? account(f.sub)?.role, platformRoles: [...(account(f.sub)?.platformRoles ?? [])] };
+        return { ok: true, alive: true, sub: f.sub, role: f.member?.role ?? account(f.sub)?.role, platformRoles: [...(account(f.sub)?.platformRoles ?? [])], personId: account(f.sub)?.personId, addresses: [...(account(f.sub)?.addresses ?? [])] };
       },
 
       async end(a: any) {
@@ -364,6 +365,16 @@ export function createIdentityService(deps: any): any {
     },
 
     roles: {
+      /** A platform role goes to one account per person, so "two different people" can be checked by account. */
+      async grantPlatform(a: any) {
+        const acct = account(a?.sub);
+        if (!acct) return no('r1.unknown_account');
+        if (holdsElsewhere(acct.personId, String(a.role), acct.sub)) return no('r12.one_account_per_person');
+        if (!acct.platformRoles.includes(a.role)) acct.platformRoles.push(String(a.role));
+        await stampEvent(acct.sub);
+        return { ok: true };
+      },
+
       async change(a: any) {
         const acct = account(a?.sub);
         if (!acct) return no('r1.unknown_account');
@@ -376,6 +387,10 @@ export function createIdentityService(deps: any): any {
     /** Single-use enrolment links (R5 shape: hashed at rest, 900 s, one answer for every failure). */
     enrolment: {
       async issue(a: any) {
+        // As in owner recovery: every contact already on the profile is told, the new address gets the link.
+        const acct = account(a.sub);
+        for (const to of acct?.addresses ?? []) await mailer.send({ to, kind: 'claim_notice' });
+        for (const target of acct?.passkeys ?? []) await notifier.notify({ kind: 'passkey', target });
         const secret = b64url(rand(32));
         enrolLinks.set(await sha256(secret), { sub: String(a.sub), issuedAt: clock.now(), used: false });
         await mailer.send({ to: a.address, kind: 'enrolment_link', secret });
@@ -524,6 +539,12 @@ export function createIdentityService(deps: any): any {
       },
     },
   };
+
+  /** Whether another account of the same person already holds a platform role. */
+  function holdsElsewhere(personId: unknown, role: string, exceptSub: string | undefined) {
+    if (personId === undefined) return false;
+    return [...accounts.values()].some((x: any) => x.personId === personId && x.sub !== exceptSub && (x.platformRoles ?? []).includes(role));
+  }
 
   async function startOwner(acct: any) {
     if (!pendingOwner.has(acct.sub)) pendingOwner.set(acct.sub, clock.now());
