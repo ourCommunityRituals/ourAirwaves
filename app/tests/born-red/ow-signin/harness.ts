@@ -42,7 +42,12 @@ export function makeWorld() {
     const tried: any = await svc.signIn.attempt({ accountId: a?.accountId, address: 'harness', credential: { kind: 'passkey', proof: 'valid' } });
     return rawStart({ ...a, proof: tried?.proof });
   };
-  return { svc, rawStart, clock, outbox, notices, sleeps, limitStore };
+  const rawBrandSignIn = svc.brand.signIn.bind(svc.brand);
+  svc.brand.signIn = async (a: any) => {
+    const tried: any = await svc.signIn.attempt({ accountId: a?.accountId, address: 'harness', credential: { kind: 'passkey', proof: 'valid' } });
+    return rawBrandSignIn({ ...a, proof: tried?.proof });
+  };
+  return { svc, rawStart, rawBrandSignIn, clock, outbox, notices, sleeps, limitStore };
 }
 
 /**

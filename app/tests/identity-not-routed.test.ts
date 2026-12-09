@@ -18,7 +18,7 @@ describe('identity service is not reachable from the production Worker', () => {
     const out = bundle();
     // completeOwner skips the owner delay; dumpStore returns stored rows; the legacy
     // seed, openSession and adminClaim take the caller's word for who is asking.
-    for (const hook of ['completeOwner', 'dumpStore', 'openSession', 'adminClaim', 'legacy.seed', 'createWave2']) {
+    for (const hook of ['completeOwner', 'dumpStore', 'openSession', 'adminClaim', 'legacy.seed', 'createWave2', 'setMembership', 'rawBrandSignIn']) {
       expect(out.includes(hook), `the Worker bundle must not hold ${hook}`).toBe(false);
     }
   });

@@ -26,6 +26,16 @@ const OWNER_DELAY = 24 * 60 * 60;
 const FAILED_ATTEMPTS = 5;
 const STAMP_CACHE_SECONDS = 60;
 const BACKUP_CODES_PER_SET = 10;
+const ACCOUNT_FAIL_CAP = 20;
+const FAIL_WAIT_BASE = 60;
+const FAIL_WAIT_MAX = 3600;
+const FAIL_FORGET = 3600;
+/** Refresh family lifetimes (same numbers as the cookie): members 30 min idle / 12 h; admin and owner 15 min / 8 h. */
+const FAMILY_LIMITS = { member: { idle: 30 * 60, absolute: 12 * 60 * 60 }, boss: { idle: 15 * 60, absolute: 8 * 60 * 60 } };
+const BOSS_ROLES = new Set(['admin', 'owner']);
+const REQ_WINDOW = 900;
+const REQ_PER_ADDRESS = 3;
+const REQ_PER_SOURCE = 10;
 
 const enc = new TextEncoder();
 const no = (rule: string) => ({ ok: false as const, rule });
@@ -68,6 +78,8 @@ export function createIdentityService(deps: any): any {
   const backupGeneration = new Map<string, number>();
   const pendingOwner = new Map<string, { since: number; secretHash: string; cancelHash: string }>();
   const proofs = new Map<string, { accountId: string; at: number }>();
+  const acctFails = new Map<string, { fails: number; lockedUntil: number; last: number }>();
+  const reqLog = new Map<string, number[]>();
   const BRAND_HOSTS: Record<string, string> = deps.brandHosts ?? { 'brand-a.ow.test': 'brand-a', 'brand-b.ow.test': 'brand-b', 'brand-c.ow.test': 'brand-c' };
   const counts = new Map<string, number>();
   const auditRows: { sub: string; role: string; at: number; event: string }[] = [];
@@ -130,6 +142,45 @@ export function createIdentityService(deps: any): any {
     return token;
   }
 
+  // ---- per-account failure cap across buckets, with a growing wait (threat pass item 10) ----
+  const accountLocked = (id: string) => (acctFails.get(id)?.lockedUntil ?? 0) > clock.now();
+  function recordFailure(id: string) {
+    const now = clock.now();
+    let f = acctFails.get(id);
+    if (!f || now - f.last > FAIL_FORGET) f = { fails: 0, lockedUntil: 0, last: now };
+    f.fails++;
+    f.last = now;
+    if (f.fails >= ACCOUNT_FAIL_CAP) f.lockedUntil = now + Math.min(FAIL_WAIT_MAX, FAIL_WAIT_BASE * 2 ** (f.fails - ACCOUNT_FAIL_CAP));
+    acctFails.set(id, f);
+  }
+
+  // ---- refresh family lifetimes (item 7) ----
+  const limitsFor = (family: any) => {
+    const role = family.member?.role ?? account(family.sub)?.role;
+    return BOSS_ROLES.has(String(role)) ? FAMILY_LIMITS.boss : FAMILY_LIMITS.member;
+  };
+  const familyOver = (family: any) => {
+    const l = limitsFor(family);
+    const now = clock.now();
+    return now - family.createdAt >= l.absolute ? 'r1.family_expired' : now - family.lastUsed >= l.idle ? 'r1.family_idle' : undefined;
+  };
+  function dropFamily(family: any) {
+    families.delete(family.id);
+    for (const h of family.issuedAt.keys()) refreshIndex.delete(h);
+  }
+  function pruneFamilies(exceptId?: string) {
+    for (const f of [...families.values()]) if (f.id !== exceptId && familyOver(f)) dropFamily(f);
+  }
+
+  // ---- the one-use proof from a successful attempt (item 1) ----
+  async function takeProof(accountId: string, given: unknown) {
+    const ph = await sha256(String(given ?? ''));
+    const proof = proofs.get(ph);
+    if (!proof || proof.accountId !== accountId || clock.now() - proof.at >= CODE_TTL) return false;
+    proofs.delete(ph);
+    return true;
+  }
+
   // ---- limiter: reserve a slot before any await, refund on success (R6) ----
   const limitKey = (accountId: string, address: string) => `${accountId}|${addressBucket(address)}`;
   function reserve(key: string): 'ok' | 'limit' | 'down' {
@@ -180,13 +231,36 @@ export function createIdentityService(deps: any): any {
         const acct = account(a?.accountId);
         const m = acct?.memberships?.find((x: any) => x.brand === a.brand);
         if (!acct || !m) return no('r10.not_member');
+        // Like start: only on the back of a successful attempt.
+        if (!(await takeProof(acct.id, a.proof))) return no('r3.no_proof');
+        pruneFamilies();
         const iat = issueTime(acct.sub);
-        const family = { id: randHex(16), sub: acct.sub, app: 'ow', ended: false, issuedAt: new Map<string, number>(), member: { brand: m.brand, role: m.role } };
+        const family = { id: randHex(16), sub: acct.sub, app: 'ow', ended: false, createdAt: clock.now(), lastUsed: clock.now(), issuedAt: new Map<string, number>(), member: { brand: m.brand, role: m.role } };
         families.set(family.id, family);
         const refreshToken = await newRefresh(family, iat);
         auditRows.push({ sub: acct.sub, role: m.role, at: clock.now(), event: 'sign_in' });
         diag('sign_in');
         return { ok: true, sub: acct.sub, sessionId: family.id, accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken };
+      },
+
+      membership: {
+        /** Change the role in one membership. Stamps the account: older tokens and sessions stop. */
+        async change(a: any) {
+          const acct = account(a?.sub);
+          const m = acct?.memberships?.find((x: any) => x.brand === a.brand);
+          if (!acct || !m) return no('r10.not_member');
+          m.role = a.role;
+          await stampEvent(acct.sub);
+          return { ok: true };
+        },
+        async remove(a: any) {
+          const acct = account(a?.sub);
+          const i = acct?.memberships?.findIndex((x: any) => x.brand === a.brand) ?? -1;
+          if (!acct || i < 0) return no('r10.not_member');
+          acct.memberships.splice(i, 1);
+          await stampEvent(acct.sub);
+          return { ok: true };
+        },
       },
 
       async switch(a: any) {
@@ -274,10 +348,7 @@ export function createIdentityService(deps: any): any {
         const acct = account(a.accountId);
         if (!acct || erased.has(acct.id)) return no('r3.account');
         // A code is issued only on the back of a successful attempt: the one-use proof it returned.
-        const ph = await sha256(String(a.proof ?? ''));
-        const proof = proofs.get(ph);
-        if (!proof || proof.accountId !== acct.id || clock.now() - proof.at >= CODE_TTL) return no('r3.no_proof');
-        proofs.delete(ph);
+        if (!(await takeProof(acct.id, a.proof))) return no('r3.no_proof');
         const code = b64url(rand(32));
         codes.set(await sha256(code), {
           clientId: a.clientId, redirectUri: a.redirectUri, challenge: a.codeChallenge,
@@ -302,7 +373,8 @@ export function createIdentityService(deps: any): any {
         const acct = account(row.accountId);
         if (!acct) return no('r1.erased');
         const iat = issueTime(acct.sub);
-        const family = { id: randHex(16), sub: acct.sub, app: clients[row.clientId].app, ended: false, issuedAt: new Map<string, number>(), member: row.member as { brand: string; role: string } | undefined };
+        pruneFamilies();
+        const family = { id: randHex(16), sub: acct.sub, app: clients[row.clientId].app, ended: false, createdAt: clock.now(), lastUsed: clock.now(), issuedAt: new Map<string, number>(), member: row.member as { brand: string; role: string } | undefined };
         families.set(family.id, family);
         const refreshToken = await newRefresh(family, iat);
         auditRows.push({ sub: acct.sub, role: family.member?.role ?? acct.role ?? 'none', at: clock.now(), event: 'sign_in' });
@@ -321,12 +393,15 @@ export function createIdentityService(deps: any): any {
         const acct = account(a.accountId);
         if (acct && erased.has(acct.id)) { refund(key); return no('r1.erased'); }
         if (!acct && erased.has(String(a.accountId))) { refund(key); return no('r1.erased'); }
+        // Failures count per account across every address bucket; past the cap the account waits, longer each time.
+        if (acct && accountLocked(acct.id)) { refund(key); return no('r6.limit'); }
         if (acct && (await verifyCredential(a.credential, acct))) {
           refund(key);
           const proof = b64url(rand(32));
           proofs.set(await sha256(proof), { accountId: acct.id, at: clock.now() });
           return { ok: true, sub: acct.sub, proof };
         }
+        if (acct) recordFailure(acct.id);
         return no('r6.bad_credential');
       },
     },
@@ -340,12 +415,22 @@ export function createIdentityService(deps: any): any {
       if (!family) return no('r1.refresh_unknown');
       if (family.ended) return no('r1.session_ended');
       if (family.current !== h) { family.ended = true; return no('r1.refresh_reuse'); }
+      const over = familyOver(family);
+      if (over) { dropFamily(family); return no(over); }
       const stamp = stampOf(family.sub);
       if (stamp !== undefined && family.issuedAt.get(h)! <= stamp) return no('r1.valid_after');
       const acct = account(family.sub);
       if (!acct) return no('r1.erased');
+      // The membership as it is now, not the one cached when the family began.
+      if (family.member) {
+        const m = acct.memberships?.find((x: any) => x.brand === family.member.brand);
+        if (!m) { family.ended = true; return no('r10.not_member'); }
+        family.member = { brand: m.brand, role: m.role };
+      }
       diag('refresh');
       const iat = issueTime(family.sub);
+      family.lastUsed = clock.now();
+      pruneFamilies(family.id);
       family.current = nextHash;
       family.issuedAt.set(nextHash, iat);
       refreshIndex.set(nextHash, family.id);
@@ -460,14 +545,17 @@ export function createIdentityService(deps: any): any {
       async requestLink(a: any) {
         // Email is the only recovery channel (R11): no SMS path.
         if (a?.channel !== undefined && !RECOVERY_CHANNELS.includes(a.channel)) return no(a.channel === 'sms' ? 'r11.no_sms' : 'r11.channel');
-        // The same work, the same wait and the same answer whether or not the address is known.
+        const address = String(a?.address ?? '').trim().toLowerCase();
+        // The same work, the same wait and the same answer whether or not the address is known or the limit is spent.
         const secret = b64url(rand(32));
         const h = await sha256(secret);
-        const acct = [...accounts.values()].find((x) => x.addresses.includes(a?.address));
+        const acct = [...accounts.values()].find((x) => x.addresses.some((y: string) => y.toLowerCase() === address));
+        const allowed = takeRequestSlot(`addr:${address}`, REQ_PER_ADDRESS) && takeRequestSlot(`src:${addressBucket(String(a?.source ?? 'none'))}`, REQ_PER_SOURCE);
         await sleep(250);
-        if (acct) {
+        if (acct && allowed) {
           links.set(h, { sub: acct.sub, issuedAt: clock.now(), used: false });
-          await mailer.send({ to: a.address, kind: 'recovery_link', secret });
+          // Sent after the answer: the caller does not wait for the mail, known address or not.
+          void (async () => { try { await mailer.send({ to: address, kind: 'recovery_link', secret }); } catch { /* a failed send is the mailer's to report */ } })();
         }
         return { ok: true, expiresInSeconds: LINK_TTL };
       },
@@ -550,12 +638,13 @@ export function createIdentityService(deps: any): any {
         const slot = reserve(key);
         if (slot === 'down') return no('r6.store_down');
         if (slot === 'limit') return no('r6.limit');
+        if (accountLocked(acct.id)) { refund(key); return no('r6.limit'); }
         const current = backupGeneration.get(acct.sub) ?? 0;
         let found: any;
         for (const r of backupSets.get(acct.sub) ?? []) {
           if (same(await sha256(r.salt + String(a.code ?? '')), r.hash)) found = r;
         }
-        if (!found) return no('r6.bad_credential');
+        if (!found) { recordFailure(acct.id); return no('r6.bad_credential'); }
         if (found.gen !== current) { refund(key); return no('r5.code_revoked'); }
         if (found.used) { refund(key); return no('r5.code_used'); }
         found.used = true;
@@ -570,6 +659,15 @@ export function createIdentityService(deps: any): any {
     },
 
     debug: {
+      /** Test-only: change a membership without a stamp, as another instance's write would. */
+      async setMembership(a: any) {
+        const acct = account(a?.sub);
+        if (!acct) return no('r1.unknown_account');
+        acct.memberships = (acct.memberships ?? []).filter((x: any) => x.brand !== a.brand);
+        if (a.role !== undefined) acct.memberships.push({ brand: a.brand, role: a.role });
+        return { ok: true };
+      },
+
       async dumpStore() {
         return {
           accounts: [...accounts.values()], codes: [...codes.entries()], links: [...links.entries()], enrolLinks: [...enrolLinks.entries()],
@@ -584,6 +682,17 @@ export function createIdentityService(deps: any): any {
   function holdsElsewhere(personId: unknown, role: string, exceptSub: string | undefined) {
     if (personId === undefined) return false;
     return [...accounts.values()].some((x: any) => x.personId === personId && x.sub !== exceptSub && (x.platformRoles ?? []).includes(role));
+  }
+
+  /** One slot in a request window, per key. Past the cap the caller is not told. */
+  function takeRequestSlot(key: string, cap: number) {
+    const now = clock.now();
+    const log = (reqLog.get(key) ?? []).filter((t) => now - t < REQ_WINDOW);
+    if (reqLog.size > 5000) for (const [k, v] of reqLog) if (v.every((t) => now - t >= REQ_WINDOW)) reqLog.delete(k);
+    if (log.length >= cap) { reqLog.set(key, log); return false; }
+    log.push(now);
+    reqLog.set(key, log);
+    return true;
   }
 
   async function startOwner(acct: any) {
