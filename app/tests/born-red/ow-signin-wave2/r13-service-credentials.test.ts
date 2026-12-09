@@ -34,7 +34,7 @@ redDescribe('R13 service credentials between apps (OW sign-in)', () => {
     const old = must(await w2.serviceCredentials.create({ edge: E11 }), 'the first credential');
     const next = must(await w2.serviceCredentials.rotate({ edge: E11, scheduled: true, overlapSeconds: 3600 }), 'a scheduled rotation');
     must(await use(w2, old.id, old.secret), 'the old credential before the revoke (the base case)');
-    must(await w2.serviceCredentials.revoke({ id: old.id, reason: 'suspected_leak' }), 'revoke it as suspected-leaked');
+    must(await w2.serviceCredentials.revoke({ id: old.id, edge: E11, reason: 'suspected_leak' }), 'revoke it as suspected-leaked');
     refusedBy(await use(w2, old.id, old.secret), R2.revoked, 'the revoked credential, inside what was the overlap');
     must(await use(w2, next.id, next.secret), 'the replacement still works');
   });
