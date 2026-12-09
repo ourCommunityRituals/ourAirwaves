@@ -34,6 +34,7 @@ describe('wave 2 guards (always on)', () => {
       'derived-descriptions.test.ts': 5,
       'p1-threat-fixes.test.ts': 9,
       'p2a-threat-fixes.test.ts': 10,
+      'p2b-threat-fixes.test.ts': 6,
       'r10-brand.test.ts': 4,
       'r11-passkeys.test.ts': 5,
       'r12-existing-profiles.test.ts': 8,
