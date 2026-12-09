@@ -14,6 +14,7 @@ export const R2 = {
   attestation: 'r11.attestation',
   noSms: 'r11.no_sms',
   noSession: 'r12.no_session',
+  unknownProfile: 'r12.unknown_profile',
   nameNotProof: 'r12.name_not_proof',
   needsAdminGrant: 'r12.needs_admin_grant',
   proofRequired: 'r12.proof_required',

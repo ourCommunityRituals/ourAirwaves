@@ -160,6 +160,9 @@ export function createWave2(svc: any, deps: any): any {
       return { ok: true, sub: p.sub };
     },
 
+    /** NOT BUILT: the checked admin claim (hardening item 3). */
+    async claimByAdmin(_a: any) { return no('not_built'); },
+
     async get(a: any) {
       const p = profiles.get(a?.profileId);
       if (!p) return no('r12.unknown_profile');
