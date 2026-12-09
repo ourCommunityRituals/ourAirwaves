@@ -36,6 +36,7 @@ describe('wave 2 guards (always on)', () => {
       'r11-passkeys.test.ts': 5,
       'r12-existing-profiles.test.ts': 8,
       'r12-admin-claim-checked.test.ts': 5,
+      'r13-credential-hardening.test.ts': 3,
       'r13-service-credentials.test.ts': 5,
       'r13-source-guard.test.ts': 3,
       'r14-sign-in-page.test.ts': 4,
