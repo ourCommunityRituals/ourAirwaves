@@ -63,6 +63,7 @@ export function createIdentityService(deps: any): any {
   const families = new Map<string, any>();
   const refreshIndex = new Map<string, string>();
   const links = new Map<string, any>();
+  const enrolLinks = new Map<string, { sub: string; issuedAt: number; used: boolean }>();
   const backupSets = new Map<string, any[]>();
   const backupGeneration = new Map<string, number>();
   const pendingOwner = new Map<string, number>();
@@ -149,7 +150,7 @@ export function createIdentityService(deps: any): any {
         const existing = account(a?.id);
         if (existing) return { ok: true, sub: existing.sub };
         const sub = randHex(16);
-        accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
+        accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], platformRoles: [...(a.platformRoles ?? [])], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
         bySub.set(sub, a.id);
         return { ok: true, sub };
       },
@@ -350,7 +351,7 @@ export function createIdentityService(deps: any): any {
         const stamp = stampOf(f.sub);
         const latest = Math.max(...f.issuedAt.values());
         if (stamp !== undefined && latest <= stamp) return { ok: true, alive: false };
-        return { ok: true, alive: true, sub: f.sub, role: f.member?.role ?? account(f.sub)?.role };
+        return { ok: true, alive: true, sub: f.sub, role: f.member?.role ?? account(f.sub)?.role, platformRoles: [...(account(f.sub)?.platformRoles ?? [])] };
       },
 
       async end(a: any) {
@@ -369,6 +370,23 @@ export function createIdentityService(deps: any): any {
         acct.role = a.role;
         await stampEvent(acct.sub);
         return { ok: true };
+      },
+    },
+
+    /** Single-use enrolment links (R5 shape: hashed at rest, 900 s, one answer for every failure). */
+    enrolment: {
+      async issue(a: any) {
+        const secret = b64url(rand(32));
+        enrolLinks.set(await sha256(secret), { sub: String(a.sub), issuedAt: clock.now(), used: false });
+        await mailer.send({ to: a.address, kind: 'enrolment_link', secret });
+        return { ok: true };
+      },
+      /** peek checks the link without spending it. */
+      async consume(a: any) {
+        const row = enrolLinks.get(await sha256(String(a?.secret ?? '')));
+        if (!row || row.used || clock.now() - row.issuedAt >= LINK_TTL) return no('r12.enrol_link');
+        if (!a.peek) row.used = true;
+        return { ok: true, sub: row.sub };
       },
     },
 
@@ -499,7 +517,7 @@ export function createIdentityService(deps: any): any {
     debug: {
       async dumpStore() {
         return {
-          accounts: [...accounts.values()], codes: [...codes.entries()], links: [...links.entries()],
+          accounts: [...accounts.values()], codes: [...codes.entries()], links: [...links.entries()], enrolLinks: [...enrolLinks.entries()],
           backupSets: [...backupSets.entries()], families: [...families.values()].map((f) => ({ ...f, issuedAt: [...f.issuedAt] })),
           refresh: [...refreshIndex.entries()], stamps: [...stamps.entries()], passkeys: passkeyRows.map((r) => ({ ...r })),
         };
