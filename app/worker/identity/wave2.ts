@@ -121,10 +121,22 @@ export function createWave2(svc: any, deps: any): any {
   const profiles = new Map<string, any>();
   const legacySessions = new Map<string, string>();
   const reports: { profileId: string; note: string }[] = [];
+  const pending = new Map<string, { profileId: string; address: string; starterSub: string; starterPerson: unknown; starterAddresses: string[]; at: number }>();
+  const CLAIM_SECONDS = 24 * 60 * 60;
+  const MAX_PENDING = 20;
+  const heldBy = (addresses: string[], address: string) => addresses.some((x) => x.toLowerCase() === address.trim().toLowerCase());
+
+  /** A live session whose account holds the platform profile-recovery role. */
+  const recoverer = async (sessionId: unknown): Promise<any> => {
+    const live = sessionId ? await svc.sessions.alive({ sessionId: String(sessionId) }) : undefined;
+    if (!live?.alive) return no('r12.no_session');
+    if (!live.platformRoles.includes('profile_recovery')) return no('r12.recovery_role');
+    return { ok: true, sub: live.sub, person: live.personId, addresses: live.addresses as string[] };
+  };
 
   const legacy = {
     async seed(a: any) {
-      const made = await svc.accounts.create({ id: a.profileId, addresses: [], passkeys: [] });
+      const made = await svc.accounts.create({ id: a.profileId, addresses: [...(a.contacts ?? [])], passkeys: [] });
       profiles.set(a.profileId, { profileId: a.profileId, name: a.name, sub: made.sub, claimed: false, erased: false });
       return { ok: true, sub: made.sub };
     },
@@ -158,6 +170,60 @@ export function createWave2(svc: any, deps: any): any {
       if (!p) return no('r12.unknown_profile');
       p.claimed = true;
       return { ok: true, sub: p.sub };
+    },
+
+    /**
+     * The checked profile claim, step 1. Needs a live session whose account holds the platform
+     * profile-recovery role (a brand admin is not enough: profiles are not brand-owned), proof of
+     * the out-of-band kind with a written note, and the address the person proved. It only
+     * records a pending claim; a second person must confirm.
+     */
+    async claimByAdmin(a: any) {
+      const who = await recoverer(a?.adminSessionId);
+      if (!who.ok) return who;
+      if (!a.proof || a.proof.kind !== 'out_of_band' || String(a.proof.note ?? '').trim() === '' || String(a?.address ?? '').trim() === '') return no('r12.proof_required');
+      const p = profiles.get(a.profileId);
+      if (!p) return no('r12.unknown_profile');
+      if (heldBy(who.addresses, String(a.address))) return no('r12.address_is_staff');
+      const now = deps.clock.now();
+      for (const [k, c] of pending) if (now - c.at >= CLAIM_SECONDS) pending.delete(k);
+      if (pending.size >= MAX_PENDING) return no('r12.too_many_pending');
+      const claimId = randHex(16);
+      pending.set(claimId, { profileId: a.profileId, address: String(a.address), starterSub: who.sub, starterPerson: who.person, starterAddresses: who.addresses, at: now });
+      await svc.audit.record({ sub: who.sub, role: 'profile_recovery', event: 'admin_claim' });
+      return { ok: true, pending: true, claimId, adminSub: who.sub };
+    },
+
+    /** Step 2: a different person with the same role confirms; the single-use enrolment link then goes to the proved address. */
+    async confirmClaim(a: any) {
+      const who = await recoverer(a?.adminSessionId);
+      if (!who.ok) return who;
+      const c = pending.get(String(a?.claimId));
+      if (!c) return no('r12.unknown_claim');
+      if (deps.clock.now() - c.at >= CLAIM_SECONDS) { pending.delete(String(a.claimId)); return no('r12.claim_expired'); }
+      if (c.starterSub === who.sub || (who.person !== undefined && c.starterPerson === who.person)) return no('r12.same_person');
+      if (heldBy(who.addresses, c.address) || heldBy(c.starterAddresses, c.address)) return no('r12.address_is_staff');
+      const p = profiles.get(c.profileId);
+      if (!p) return no('r12.unknown_profile');
+      pending.delete(String(a.claimId));
+      await svc.audit.record({ sub: who.sub, role: 'profile_recovery', event: 'admin_claim' });
+      await svc.enrolment.issue({ sub: p.sub, address: c.address });
+      return { ok: true, adminSub: who.sub };
+    },
+
+    /** The person enrols a passkey with the link. Only now is the profile claimed. */
+    async enrol(a: any) {
+      const link = await svc.enrolment.consume({ secret: a?.secret, peek: true });
+      if (!link.ok) return link;
+      if (a.userVerified !== true) return no('r11.user_verification');
+      // Spend the link first (one atomic step), then register: a parallel call finds it gone.
+      const spent = await svc.enrolment.consume({ secret: a.secret });
+      if (!spent.ok) return spent;
+      const r = await passkeys.register({ sub: link.sub, credentialId: a.credentialId, userVerified: a.userVerified, attestation: 'none' });
+      if (!r.ok) return r;
+      const p = [...profiles.values()].find((x) => x.sub === link.sub);
+      if (p) p.claimed = true;
+      return { ok: true, sub: link.sub };
     },
 
     async get(a: any) {

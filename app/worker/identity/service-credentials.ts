@@ -11,7 +11,7 @@ import { b64url, rand, randHex, sha256, same } from './util';
 export function createServiceCredentials(deps: { clock: { now(): number } }) {
   const clock = deps.clock;
   const rows = new Map<string, { id: string; edge: string; hash: string; expiresAt: number | null; revoked: boolean }>();
-  const audit: { credentialId: string; edge: string; at: number }[] = [];
+  const audit: { credentialId: string; edge: string; at: number; outcome: 'ok' | 'refused'; rule?: string }[] = [];
 
   const live = (edge: string) => [...rows.values()].filter((r) => r.edge === edge && !r.revoked && (r.expiresAt === null || clock.now() < r.expiresAt));
 
@@ -43,6 +43,8 @@ export function createServiceCredentials(deps: { clock: { now(): number } }) {
     async revoke(a: any) {
       const r = rows.get(String(a?.id));
       if (!r) return no('r13.bad_credential');
+      // Only the credential's own edge can revoke it; no edge named is refused the same way.
+      if (a?.edge === undefined || r.edge !== a.edge) return no('r13.scope');
       r.revoked = true;
       return { ok: true };
     },
@@ -50,11 +52,19 @@ export function createServiceCredentials(deps: { clock: { now(): number } }) {
     async use(a: any) {
       const r = rows.get(String(a?.id));
       const given = await sha256(String(a?.secret ?? ''));
-      if (!r || !same(given, r.hash)) return no('r13.bad_credential');
-      if (r.revoked) return no('r13.revoked');
-      if (r.expiresAt !== null && clock.now() >= r.expiresAt) return no('r13.expired');
-      if (r.edge !== a.edge) return no('r13.scope');
-      audit.push({ credentialId: r.id, edge: r.edge, at: clock.now() });
+      if (!r || !same(given, r.hash)) {
+        // An unknown id has no row to write against; a real id is audited, never with the secret tried.
+        if (r) audit.push({ credentialId: r.id, edge: String(a?.edge ?? ''), at: clock.now(), outcome: 'refused', rule: 'r13.bad_credential' });
+        return no('r13.bad_credential');
+      }
+      const refuse = (rule: string) => {
+        audit.push({ credentialId: r.id, edge: String(a?.edge ?? ''), at: clock.now(), outcome: 'refused', rule });
+        return no(rule);
+      };
+      if (r.revoked) return refuse('r13.revoked');
+      if (r.expiresAt !== null && clock.now() >= r.expiresAt) return refuse('r13.expired');
+      if (r.edge !== a.edge) return refuse('r13.scope');
+      audit.push({ credentialId: r.id, edge: r.edge, at: clock.now(), outcome: 'ok' });
       return { ok: true };
     },
 

@@ -14,10 +14,13 @@ describe('identity service is not reachable from the production Worker', () => {
       external: ['@ocr/ui/*', '@ocr/ui'], logLevel: 'silent',
     }).outputFiles[0]!.text;
 
-  it('the Worker bundle holds neither completeOwner nor dumpStore', () => {
+  it('the Worker bundle holds none of the trust-the-caller or test-only hooks', () => {
     const out = bundle();
-    expect(out.includes('completeOwner')).toBe(false);
-    expect(out.includes('dumpStore')).toBe(false);
+    // completeOwner skips the owner delay; dumpStore returns stored rows; the legacy
+    // seed, openSession and adminClaim take the caller's word for who is asking.
+    for (const hook of ['completeOwner', 'dumpStore', 'openSession', 'adminClaim', 'legacy.seed', 'createWave2']) {
+      expect(out.includes(hook), `the Worker bundle must not hold ${hook}`).toBe(false);
+    }
   });
 
   it('worker/index.ts does not import the identity folder', () => {
