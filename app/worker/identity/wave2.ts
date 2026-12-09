@@ -160,8 +160,22 @@ export function createWave2(svc: any, deps: any): any {
       return { ok: true, sub: p.sub };
     },
 
-    /** NOT BUILT: the checked admin claim (hardening item 3). */
-    async claimByAdmin(_a: any) { return no('not_built'); },
+    /**
+     * The checked admin claim: a live admin session in the service (never the caller's word),
+     * out-of-band proof with a written note, a known profile. The claim is audited by the
+     * admin's opaque id; the note itself is not copied into the audit row.
+     */
+    async claimByAdmin(a: any) {
+      const live = a?.adminSessionId ? await svc.sessions.alive({ sessionId: String(a.adminSessionId) }) : undefined;
+      if (!live?.alive) return no('r12.no_session');
+      if (live.role !== 'admin') return no('r12.admin_only');
+      if (!a.proof || a.proof.kind !== 'out_of_band' || String(a.proof.note ?? '').trim() === '') return no('r12.proof_required');
+      const p = profiles.get(a.profileId);
+      if (!p) return no('r12.unknown_profile');
+      p.claimed = true;
+      await svc.audit.record({ sub: live.sub, role: live.role, event: 'admin_claim' });
+      return { ok: true, sub: p.sub, adminSub: live.sub };
+    },
 
     async get(a: any) {
       const p = profiles.get(a?.profileId);

@@ -240,6 +240,8 @@ export function createIdentityService(deps: any): any {
     },
 
     audit: {
+      /** One audit row from a service surface: opaque id and role only, never free text. */
+      async record(a: any) { auditRows.push({ sub: a.sub, role: a.role, at: clock.now(), event: a.event }); return { ok: true }; },
       async rows() { return auditRows.map((r) => ({ ...r })); },
       async update() { return no('r9.append_only'); },
       async delete() { return no('r9.append_only'); },
@@ -348,7 +350,7 @@ export function createIdentityService(deps: any): any {
         const stamp = stampOf(f.sub);
         const latest = Math.max(...f.issuedAt.values());
         if (stamp !== undefined && latest <= stamp) return { ok: true, alive: false };
-        return { ok: true, alive: true, role: f.member?.role ?? account(f.sub)?.role };
+        return { ok: true, alive: true, sub: f.sub, role: f.member?.role ?? account(f.sub)?.role };
       },
 
       async end(a: any) {
