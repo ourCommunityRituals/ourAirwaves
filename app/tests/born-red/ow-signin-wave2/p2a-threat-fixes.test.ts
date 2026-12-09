@@ -28,6 +28,15 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
     must(await good(w.svc, MEMBER.id, 2), 'and ends after two');
   });
 
+  it('item 10: backup-code failures count toward the account cap, and a locked account refuses backup codes too', async () => {
+    const w = world2();
+    const acct = must(await w.svc.accounts.create(MEMBER), 'create the account');
+    const set = must(await w.svc.backupCodes.create({ sub: acct.sub }), 'make backup codes');
+    for (let i = 0; i < ACCOUNT_CAP - 1; i++) await fail(w.svc, MEMBER.id, i);
+    refusedBy(await w.svc.backupCodes.use({ sub: acct.sub, code: 'wrong' }), 'r6.bad_credential', 'the twentieth failure, by a wrong backup code');
+    refusedBy(await w.svc.backupCodes.use({ sub: acct.sub, code: set.codes[0] }), 'r6.limit', 'a right backup code once the cap is spent');
+  });
+
   it('item 10: the cap also holds when the store of limits is down (fails closed)', async () => {
     const w = world2();
     must(await w.svc.accounts.create(MEMBER), 'create the account');
@@ -39,7 +48,7 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
   it('item 7: a refresh family dies at the idle and absolute limits, shorter for admins', async () => {
     const w = world2();
     must(await w.svc.accounts.create(MEMBER), 'create a member');
-    const t = await signedIn(w.svc, MEMBER);
+    const t = await signedIn(w.svc, MEMBER as any);
     w.clock.advance(29 * 60);
     const r1 = must(await w.svc.refresh({ refreshToken: t.refreshToken }), 'a refresh inside the idle limit (the base case)');
     w.clock.advance(31 * 60);
@@ -47,7 +56,7 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
 
     const w2 = world2();
     must(await w2.svc.accounts.create(MEMBER), 'create a member again');
-    let t2: any = await signedIn(w2.svc, MEMBER);
+    let t2: any = await signedIn(w2.svc, MEMBER as any);
     for (let s = 0; s < 12 * 3600 - 540; s += 540) {
       w2.clock.advance(540);
       t2 = must(await w2.svc.refresh({ refreshToken: t2.refreshToken }), 'keep refreshing every nine minutes');
@@ -65,7 +74,7 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
   it('item 7: idle families are dropped from the store', async () => {
     const w = world2();
     must(await w.svc.accounts.create(MEMBER), 'create a member');
-    await signedIn(w.svc, MEMBER);
+    await signedIn(w.svc, MEMBER as any);
     const before = (await w.svc.debug.dumpStore()).families.length;
     w.clock.advance(31 * 60);
     must(await w.svc.accounts.create({ ...ACCOUNT, addresses: ['a@mail.test'] }), 'create another account');
@@ -73,6 +82,17 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
     const after = (await w.svc.debug.dumpStore()).families;
     expect.soft(before, 'one family before').toBe(1);
     expect.soft(after.length, 'the idle one is gone, only the new one is left').toBe(1);
+  });
+
+  // ---- 1b: the brand sign-in is the same door as start ----
+  it('item 1: a brand sign-in with no successful attempt is refused', async () => {
+    const w = world2();
+    must(await w.svc.accounts.createMulti(BOSS), 'create the admin');
+    refusedBy(await w.rawBrandSignIn({ accountId: BOSS.id, brand: 'brand-a' }), 'r3.no_proof', 'a brand sign-in with no proof');
+    refusedBy(await w.rawBrandSignIn({ accountId: BOSS.id, brand: 'brand-a', proof: 'made-up' }), 'r3.no_proof', 'a brand sign-in with a made-up proof');
+    const tried = must(await w.svc.signIn.attempt({ accountId: BOSS.id, address: 'x', credential: GOOD }), 'a good attempt (the base case)');
+    must(await w.rawBrandSignIn({ accountId: BOSS.id, brand: 'brand-a', proof: tried.proof }), 'the brand sign-in with its proof');
+    refusedBy(await w.rawBrandSignIn({ accountId: BOSS.id, brand: 'brand-a', proof: tried.proof }), 'r3.no_proof', 'the same proof twice');
   });
 
   // ---- 8: membership changes ----
@@ -100,6 +120,10 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
     // The store changes under the family without a stamp, as another instance's write would.
     await w.svc.debug.setMembership({ sub: a.sub, brand: 'brand-a', role: undefined });
     refusedBy(await w.svc.refresh({ refreshToken: a.refreshToken }), 'r10.not_member', 'a refresh for a membership that is gone');
+    const b = must(await w.svc.brand.signIn({ accountId: BOSS.id, brand: 'brand-b' }), 'sign in to brand-b (read_only)');
+    await w.svc.debug.setMembership({ sub: b.sub, brand: 'brand-b', role: 'junior_admin' });
+    const r = must(await w.svc.refresh({ refreshToken: b.refreshToken }), 'a refresh after the role changed underneath');
+    expect.soft(JSON.parse(Buffer.from(r.accessToken.split('.')[1], 'base64url').toString()).role, 'the new token carries the role as it is now').toBe('junior_admin');
   });
 
   // ---- 12: recovery link requests ----
@@ -112,8 +136,8 @@ redDescribe('P2a threat fixes (OW sign-in)', () => {
       mailer: { send: async (m: any) => { await gate; outbox.push(m); } },
       notifier: { notify: () => {} },
     });
-    must(await svc.accounts.create({ ...MEMBER }), 'create the account');
-    const answered = await Promise.race([svc.recovery.requestLink({ address: 'M7@Mail.test' }), new Promise((r) => setTimeout(() => r('timeout'), 200))]);
+    must(await svc.accounts.create({ ...MEMBER, addresses: ['M7@Mail.test'] }), 'create the account (stored with capitals)');
+    const answered = await Promise.race([svc.recovery.requestLink({ address: '  m7@MAIL.test ' }), new Promise((r) => setTimeout(() => r('timeout'), 200))]);
     expect.soft(answered, 'the answer comes back while the mail send is still waiting').not.toBe('timeout');
     release();
     await new Promise((r) => setTimeout(r, 20));
