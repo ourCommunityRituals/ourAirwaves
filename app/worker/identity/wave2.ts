@@ -39,6 +39,10 @@ export function createWave2(svc: any, deps: any): any {
       return { ok: true, header: buildSessionCookie(value) };
     },
 
+    /** NOT BUILT: lifetime and sign-out for the cookie (hardening item 2). */
+    async resolve(_a: any) { return no('not_built'); },
+    async signOut(_a: any) { return no('not_built'); },
+
     async describe() {
       // Read off a header the real builder makes, never typed in.
       const made = buildSessionCookie('probe').split(';').map((x) => x.trim());

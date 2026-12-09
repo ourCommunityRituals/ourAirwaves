@@ -39,6 +39,7 @@ describe('wave 2 guards (always on)', () => {
       'r13-source-guard.test.ts': 3,
       'r14-sign-in-page.test.ts': 4,
       'r4-session-cookie.test.ts': 6,
+      'r4-session-lifetime.test.ts': 7,
       'r9-token-contents-and-logs.test.ts': 3,
     };
     expect(redFiles, 'the red files present').toEqual(Object.keys(EXPECTED).sort());

@@ -2,6 +2,10 @@
 export const R2 = {
   sameOrigin: 'r4.same_origin',
   jsonOnly: 'r4.json_only',
+  idle: 'r4.idle',
+  absolute: 'r4.absolute',
+  unknownCookie: 'r4.unknown_cookie',
+  sessionEnded: 'r4.session_ended',
   appendOnly: 'r9.append_only',
   clientBrand: 'r10.client_brand',
   notMember: 'r10.not_member',
