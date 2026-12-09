@@ -17,6 +17,7 @@
  */
 import { DEFAULT_CLIENTS } from './clients';
 import { verifyToken, ISSUERS } from './token-verifier';
+import { b64url, randHex, rand, sha256, sha256b64, same } from './util';
 
 const ACCESS_TTL = 600;
 const CODE_TTL = 60;
@@ -27,17 +28,6 @@ const STAMP_CACHE_SECONDS = 60;
 const BACKUP_CODES_PER_SET = 10;
 
 const enc = new TextEncoder();
-const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
-const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
-const randHex = (n: number) => hex(rand(n));
-const sha256 = async (s: string) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s))));
-const sha256b64 = async (s: string) => b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s))));
-const same = (a: string, b: string) => {
-  let d = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return d === 0;
-};
 const no = (rule: string) => ({ ok: false as const, rule });
 const present = (v: unknown): v is string => typeof v === 'string' && v !== '';
 
@@ -76,6 +66,10 @@ export function createIdentityService(deps: any): any {
   const backupGeneration = new Map<string, number>();
   const pendingOwner = new Map<string, number>();
   const counts = new Map<string, number>();
+  const auditRows: { sub: string; role: string; at: number; event: string }[] = [];
+  const diagnostics: { event: string; at: number }[] = [];
+  const passkeyRows: { sub: string; credentialId: string; at: number }[] = [];
+  const diag = (event: string) => void diagnostics.push({ event, at: clock.now() });
 
   // ---- signing key (replaced by a configured key in the hosting app) ----
   const kid = deps.signingKid ?? 'ow-1';
@@ -111,10 +105,11 @@ export function createIdentityService(deps: any): any {
     return `${input}.${b64url(sig)}`;
   }
 
-  async function issueAccess(acct: any, app: string, iat: number) {
+  async function issueAccess(acct: any, app: string, iat: number, member?: { brand: string; role: string }) {
+    const b = member ?? (acct.brand ? { brand: acct.brand, role: acct.role } : undefined);
     const claims: Record<string, unknown> = {
       iss: issuer, aud: app, sub: acct.sub,
-      ...(acct.brand ? { brand: acct.brand, role: acct.role } : {}),
+      ...(b ? { brand: b.brand, role: b.role } : {}),
       ...(acct.designations?.length ? { designations: acct.designations } : {}),
       iat, nbf: iat, exp: iat + ACCESS_TTL, jti: randHex(16),
     };
@@ -149,6 +144,15 @@ export function createIdentityService(deps: any): any {
 
   const service = {
     accounts: {
+      async createMulti(a: any) {
+        const existing = account(a?.id);
+        if (existing) return { ok: true, sub: existing.sub };
+        const sub = randHex(16);
+        accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
+        bySub.set(sub, a.id);
+        return { ok: true, sub };
+      },
+
       async create(a: any) {
         const existing = account(a?.id);
         if (existing) return { ok: true, sub: existing.sub };
@@ -163,9 +167,93 @@ export function createIdentityService(deps: any): any {
       },
     },
 
+    brand: {
+      /** The by-id route patterns an app must scope by brand (placeholder list until the apps publish theirs). */
+      async byIdRoutes() { return ['/admin/events/:id', '/admin/sponsors/:id', '/admin/poster-deployments/:id']; },
+
+      async signIn(a: any) {
+        const acct = account(a?.accountId);
+        const m = acct?.memberships?.find((x: any) => x.brand === a.brand);
+        if (!acct || !m) return no('r10.not_member');
+        const iat = issueTime(acct.sub);
+        const family = { id: randHex(16), sub: acct.sub, app: 'ow', ended: false, issuedAt: new Map<string, number>(), member: { brand: m.brand, role: m.role } };
+        families.set(family.id, family);
+        const refreshToken = await newRefresh(family, iat);
+        auditRows.push({ sub: acct.sub, role: m.role, at: clock.now(), event: 'sign_in' });
+        diag('sign_in');
+        return { ok: true, sub: acct.sub, sessionId: family.id, accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken };
+      },
+
+      async switch(a: any) {
+        const family = families.get(String(a?.sessionId));
+        if (!family || family.ended) return no('r1.session_ended');
+        const acct = account(family.sub);
+        const m = acct?.memberships?.find((x: any) => x.brand === a.brand);
+        if (!acct || !m) return no('r10.not_member');
+        family.member = { brand: m.brand, role: m.role };
+        diag('brand_switch');
+        return { ok: true, accessToken: await issueAccess(acct, family.app, issueTime(acct.sub), family.member) };
+      },
+
+      /** One request's brand check: by-id routes compare the token brand with the request brand; hosts name their brand. */
+      async checkRequest(a: any) {
+        const over: Record<string, unknown> = {};
+        if (a?.requestBrand !== undefined) over.requestBrand = a.requestBrand;
+        if (a?.host !== undefined) over.requestBrand = String(a.host).split('.')[0];
+        const r = await service.verify(a.token, over);
+        if (!r.ok && a?.host !== undefined && r.rule === 'tc.brand') return no('r10.host');
+        return r;
+      },
+    },
+
+    passkeys: {
+      async markLost(a: any) {
+        const acct = account(a?.sub);
+        if (!acct) return no('r1.unknown_account');
+        await stampEvent(acct.sub);
+        return { ok: true };
+      },
+
+      /** Registration options: user verification required, no attestation asked for (R11). */
+      async options(a: any) {
+        if (!account(a?.sub)) return no('r11.unknown_account');
+        return { ok: true, challenge: b64url(rand(32)), userVerification: 'required', attestation: 'none' };
+      },
+
+      async register(a: any) {
+        const acct = account(a?.sub);
+        if (!acct) return no('r11.unknown_account');
+        if (a.userVerified !== true) return no('r11.user_verification');
+        if (a.attestation !== undefined && a.attestation !== 'none') return no('r11.attestation');
+        acct.passkeys.push(String(a.credentialId));
+        passkeyRows.push({ sub: acct.sub, credentialId: String(a.credentialId), at: clock.now() });
+        return { ok: true, sub: acct.sub };
+      },
+
+      async status(a: any) {
+        const acct = account(a?.sub);
+        if (!acct) return no('r11.unknown_account');
+        const count = passkeyRows.filter((r) => r.sub === acct.sub).length;
+        return { ok: true, count, encourageSecond: count < 2, blocksSignIn: false };
+      },
+    },
+
+    audit: {
+      async rows() { return auditRows.map((r) => ({ ...r })); },
+      async update() { return no('r9.append_only'); },
+      async delete() { return no('r9.append_only'); },
+    },
+
+    logs: {
+      /** The diagnostic log: events and times only, never a token, session id or opaque id (R9). */
+      async diagnostic() { return diagnostics.map((d) => ({ ...d })); },
+    },
+
     signIn: {
       async start(a: any) {
         if (a?.responseType !== 'code') return no('r3.code_flow_only');
+        // The client never chooses the brand: the service picks it from the account (R10).
+        if (a?.brand !== undefined) return no('r10.client_brand');
         const client = clients[a?.clientId];
         if (!client || a.redirectUri !== client.redirect) return no('r3.redirect_exact');
         if (!present(a.state)) return no('r3.state');
@@ -178,6 +266,7 @@ export function createIdentityService(deps: any): any {
           clientId: a.clientId, redirectUri: a.redirectUri, challenge: a.codeChallenge,
           state: a.state, nonce: a.nonce, accountId: acct.id, issuedAt: clock.now(), used: false,
         });
+        diag('sign_in_start');
         return { ok: true, code };
       },
 
@@ -193,12 +282,14 @@ export function createIdentityService(deps: any): any {
         const acct = account(row.accountId);
         if (!acct) return no('r1.erased');
         const iat = issueTime(acct.sub);
-        const family = { id: randHex(16), sub: acct.sub, app: clients[row.clientId].app, ended: false, issuedAt: new Map<string, number>() };
+        const family = { id: randHex(16), sub: acct.sub, app: clients[row.clientId].app, ended: false, issuedAt: new Map<string, number>(), member: row.member as { brand: string; role: string } | undefined };
         families.set(family.id, family);
         const refreshToken = await newRefresh(family, iat);
+        auditRows.push({ sub: acct.sub, role: family.member?.role ?? acct.role ?? 'none', at: clock.now(), event: 'sign_in' });
+        diag('sign_in');
         return {
           ok: true, sub: acct.sub, sessionId: family.id, nonce: row.nonce, expiresIn: ACCESS_TTL,
-          accessToken: await issueAccess(acct, family.app, iat), refreshToken,
+          accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken,
         };
       },
 
@@ -228,9 +319,10 @@ export function createIdentityService(deps: any): any {
       if (stamp !== undefined && family.issuedAt.get(h)! <= stamp) return no('r1.valid_after');
       const acct = account(family.sub);
       if (!acct) return no('r1.erased');
+      diag('refresh');
       const iat = issueTime(family.sub);
       const refreshToken = await newRefresh(family, iat);
-      return { ok: true, sub: family.sub, sessionId: family.id, expiresIn: ACCESS_TTL, accessToken: await issueAccess(acct, family.app, iat), refreshToken };
+      return { ok: true, sub: family.sub, sessionId: family.id, expiresIn: ACCESS_TTL, accessToken: await issueAccess(acct, family.app, iat, family.member), refreshToken };
     },
 
     async verify(token: string, over: Record<string, unknown> = {}) {
@@ -251,6 +343,7 @@ export function createIdentityService(deps: any): any {
         const f = families.get(a?.sessionId);
         if (!f || (a.sub !== undefined && f.sub !== a.sub && account(a.sub)?.sub !== f.sub)) return no('r1.session_unknown');
         f.ended = true;
+        diag('sign_out');
         return { ok: true };
       },
     },
@@ -280,15 +373,6 @@ export function createIdentityService(deps: any): any {
       },
     },
 
-    passkeys: {
-      async markLost(a: any) {
-        const acct = account(a?.sub);
-        if (!acct) return no('r1.unknown_account');
-        await stampEvent(acct.sub);
-        return { ok: true };
-      },
-    },
-
     /** The "tokens valid after" store. set() writes the store only, as another instance would. */
     validAfter: {
       async set(a: any) { stamps.set(a.sub, a.at); return { ok: true }; },
@@ -301,6 +385,8 @@ export function createIdentityService(deps: any): any {
       delaySeconds: OWNER_DELAY,
 
       async requestLink(a: any) {
+        // Email is the only recovery channel (R11): no SMS path.
+        if (a?.channel !== undefined && a.channel !== 'email') return no(a.channel === 'sms' ? 'r11.no_sms' : 'r11.channel');
         // The same work, the same wait and the same answer whether or not the address is known.
         const secret = b64url(rand(32));
         const h = await sha256(secret);
@@ -398,7 +484,7 @@ export function createIdentityService(deps: any): any {
         return {
           accounts: [...accounts.values()], codes: [...codes.entries()], links: [...links.entries()],
           backupSets: [...backupSets.entries()], families: [...families.values()].map((f) => ({ ...f, issuedAt: [...f.issuedAt] })),
-          refresh: [...refreshIndex.entries()], stamps: [...stamps.entries()],
+          refresh: [...refreshIndex.entries()], stamps: [...stamps.entries()], passkeys: passkeyRows.map((r) => ({ ...r })),
         };
       },
     },

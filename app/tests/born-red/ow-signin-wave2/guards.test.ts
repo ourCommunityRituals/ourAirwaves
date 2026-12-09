@@ -12,7 +12,7 @@ import { handle } from './under-test';
  * or emptied without a failing test saying so.
  */
 const HERE = dirname(fileURLToPath(import.meta.url));
-const redFiles = readdirSync(HERE).filter((f) => f.endsWith('.red.ts')).sort();
+const redFiles = readdirSync(HERE).filter((f) => f.endsWith('.test.ts') && f !== 'guards.test.ts').sort();
 
 describe('wave 2 guards (always on)', () => {
   it('no public route sets a sign-in cookie', async () => {
@@ -31,14 +31,14 @@ describe('wave 2 guards (always on)', () => {
   it('the red suites are not silently skipped, emptied or narrowed', () => {
     // Number of test cases per file; a change here is a change to the suite and needs Jon's read.
     const EXPECTED: Record<string, number> = {
-      'r10-brand.red.ts': 4,
-      'r11-passkeys.red.ts': 5,
-      'r12-existing-profiles.red.ts': 8,
-      'r13-service-credentials.red.ts': 5,
-      'r13-source-guard.red.ts': 3,
-      'r14-sign-in-page.red.ts': 4,
-      'r4-session-cookie.red.ts': 6,
-      'r9-token-contents-and-logs.red.ts': 3,
+      'r10-brand.test.ts': 4,
+      'r11-passkeys.test.ts': 5,
+      'r12-existing-profiles.test.ts': 8,
+      'r13-service-credentials.test.ts': 5,
+      'r13-source-guard.test.ts': 3,
+      'r14-sign-in-page.test.ts': 4,
+      'r4-session-cookie.test.ts': 6,
+      'r9-token-contents-and-logs.test.ts': 3,
     };
     expect(redFiles, 'the red files present').toEqual(Object.keys(EXPECTED).sort());
     for (const f of redFiles) {
