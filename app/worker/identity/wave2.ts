@@ -216,9 +216,11 @@ export function createWave2(svc: any, deps: any): any {
       const link = await svc.enrolment.consume({ secret: a?.secret, peek: true });
       if (!link.ok) return link;
       if (a.userVerified !== true) return no('r11.user_verification');
+      // Spend the link first (one atomic step), then register: a parallel call finds it gone.
+      const spent = await svc.enrolment.consume({ secret: a.secret });
+      if (!spent.ok) return spent;
       const r = await passkeys.register({ sub: link.sub, credentialId: a.credentialId, userVerified: a.userVerified, attestation: 'none' });
       if (!r.ok) return r;
-      await svc.enrolment.consume({ secret: a.secret });
       const p = [...profiles.values()].find((x) => x.sub === link.sub);
       if (p) p.claimed = true;
       return { ok: true, sub: link.sub };

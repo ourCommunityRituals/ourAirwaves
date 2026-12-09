@@ -32,10 +32,12 @@ describe('wave 2 guards (always on)', () => {
     // Number of test cases per file; a change here is a change to the suite and needs Jon's read.
     const EXPECTED: Record<string, number> = {
       'derived-descriptions.test.ts': 5,
+      'p1-threat-fixes.test.ts': 9,
       'r10-brand.test.ts': 4,
       'r11-passkeys.test.ts': 5,
       'r12-existing-profiles.test.ts': 8,
       'r12-admin-claim-checked.test.ts': 10,
+      'r13-credential-hardening.test.ts': 3,
       'r13-service-credentials.test.ts': 5,
       'r13-source-guard.test.ts': 3,
       'r14-sign-in-page.test.ts': 4,
