@@ -36,11 +36,12 @@ redDescribe('R1 lifetimes and revocation (OW sign-in service)', () => {
     ['an owner recovery', (svc: any, sub: string) => svc.recovery.completeOwner({ sub })],
     ['a lost passkey', (svc: any, sub: string) => svc.passkeys.markLost({ sub })],
   ])('%s sets the valid-after stamp: an older token, refresh token and session are refused', async (_n, act) => {
+    const erased = _n === 'an erasure';
     const { svc } = makeWorld();
     const t = await signedIn(svc);
     must(await act(svc, t.sub), 'the event is recorded');
     refusedBy(await svc.verify(t.accessToken), 'tc.valid_after', 'the access token issued before the stamp');
-    refusedBy(await svc.refresh({ refreshToken: t.refreshToken }), R.validAfterRefresh, 'the refresh token issued before the stamp');
+    refusedBy(await svc.refresh({ refreshToken: t.refreshToken }), erased ? 'r1.refresh_unknown' : R.validAfterRefresh, 'the refresh token issued before the stamp (after an erasure it reads like an unknown token)');
   });
 
   it('a token issued at the stamp second is refused and one issued a second later is accepted', async () => {
@@ -61,7 +62,7 @@ redDescribe('R1 lifetimes and revocation (OW sign-in service)', () => {
     clock.advance(601);
     refusedBy(await svc.verify(t.accessToken), 'tc.time', 'the old token after the access lifetime (expired: time is checked before valid-after, contract order)');
     clock.advance(60 * 60 * 24 * 30);
-    refusedBy(await svc.signIn.attempt({ accountId: ACCOUNT.id, address: '203.0.113.9', credential: { kind: 'passkey', proof: 'valid' } }), R.erased, 'a sign-in as the erased id a month later');
+    refusedBy(await svc.signIn.attempt({ accountId: ACCOUNT.id, address: '203.0.113.9', credential: { kind: 'passkey', proof: 'valid' } }), R.badCredential, 'a sign-in as the erased id a month later (reads like an unknown account)');
     const entry = await svc.validAfter.entry(t.sub);
     expect.soft(Object.keys(entry ?? {}).sort(), 'the stamp entry holds the id and a time and nothing else').toEqual(['sub', 'validAfter']);
   });

@@ -42,7 +42,20 @@ export function makeWorld() {
     const tried: any = await svc.signIn.attempt({ accountId: a?.accountId, address: 'harness', credential: { kind: 'passkey', proof: 'valid' } });
     return rawStart({ ...a, proof: tried?.proof });
   };
-  return { svc, rawStart, clock, outbox, notices, sleeps, limitStore };
+  const rawBrandSignIn = svc.brand.signIn.bind(svc.brand);
+  svc.brand.signIn = async (a: any) => {
+    const tried: any = await svc.signIn.attempt({ accountId: a?.accountId, address: 'harness', credential: { kind: 'passkey', proof: 'valid' } });
+    return rawBrandSignIn({ ...a, proof: tried?.proof });
+  };
+  // A passkey registration needs the challenge, origin and rp id from options (threat pass item 11).
+  // Tests about other rules get them filled in; rawRegister is the real one.
+  const rawRegister = svc.passkeys.register.bind(svc.passkeys);
+  svc.passkeys.register = async (a: any) => {
+    if (a?.challenge !== undefined) return rawRegister(a);
+    const o: any = await svc.passkeys.options({ sub: a?.sub });
+    return rawRegister({ ...a, challenge: o?.challenge, origin: o?.origin, rpId: o?.rpId });
+  };
+  return { svc, rawStart, rawBrandSignIn, rawRegister, clock, outbox, notices, sleeps, limitStore };
 }
 
 /**
