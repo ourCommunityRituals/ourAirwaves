@@ -66,8 +66,14 @@ export function createServiceCredentials(deps: { clock: { now(): number } }) {
       return audit.map((x) => ({ ...x }));
     },
 
+    /** Read off a probe on a scratch instance: what the store keeps, and which compare is used. */
     async describe() {
-      return { ok: true, store: 'secret_store', compare: 'constant_time' };
+      const probe = createServiceCredentials({ clock });
+      const made: any = await probe.create({ edge: 'probe' });
+      const rowsOut = probe.snapshot();
+      const holdsRaw = JSON.stringify(rowsOut).includes(String(made.secret));
+      const good = await probe.use({ id: made.id, secret: made.secret, edge: 'probe' });
+      return { ok: true, probed: true, store: holdsRaw ? 'plain' : good.ok ? 'secret_store' : 'broken', compare: (same as any).constantTime === true ? 'constant_time' : 'plain' };
     },
 
     /** Rows for the test dump: ids and hashes only. */

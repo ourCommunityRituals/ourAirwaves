@@ -41,6 +41,7 @@ function addressBucket(address: string): string {
   return p.length === 4 ? `v4:${p.slice(0, 3).join('.')}` : `raw:${address}`;
 }
 
+const RECOVERY_CHANNELS: string[] = ['email'];
 export function createIdentityService(deps: any): any {
   const clock: { now(): number } = deps.clock;
   const sleep: (ms: number) => Promise<void> = deps.sleep ?? (async () => {});
@@ -384,9 +385,12 @@ export function createIdentityService(deps: any): any {
     recovery: {
       delaySeconds: OWNER_DELAY,
 
+      /** The channels a recovery link can go by: the one list requestLink checks against. */
+      async channels() { return [...RECOVERY_CHANNELS]; },
+
       async requestLink(a: any) {
         // Email is the only recovery channel (R11): no SMS path.
-        if (a?.channel !== undefined && a.channel !== 'email') return no(a.channel === 'sms' ? 'r11.no_sms' : 'r11.channel');
+        if (a?.channel !== undefined && !RECOVERY_CHANNELS.includes(a.channel)) return no(a.channel === 'sms' ? 'r11.no_sms' : 'r11.channel');
         // The same work, the same wait and the same answer whether or not the address is known.
         const secret = b64url(rand(32));
         const h = await sha256(secret);

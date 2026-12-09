@@ -9,6 +9,12 @@ import { randHex } from './util';
 
 const no = (rule: string) => ({ ok: false as const, rule });
 const SESSION_COOKIE = '__Host-ow_session';
+const SAME_SITE = 'Strict' as const;
+const SAME_SITE_REASONS: Record<string, string> = {
+  Strict: 'Strict: the sign-in callback redirects to a fixed path and no session is set on the cross-site hop, so the cookie never needs to ride a cross-site redirect.',
+  Lax: 'Lax: the cookie must ride the top-level sign-in return redirect from another site.',
+};
+const buildSessionCookie = (value: string) => `${SESSION_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=${SAME_SITE}`;
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** The sign-in page: plain HTML, no script, no storage, nothing from another origin. */
@@ -30,11 +36,14 @@ export function createWave2(svc: any, deps: any): any {
     async sessionCookie(a: any) {
       const value = randHex(16);
       cookies.set(value, String(a?.sessionId));
-      return { ok: true, header: `${SESSION_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=Strict` };
+      return { ok: true, header: buildSessionCookie(value) };
     },
 
     async describe() {
-      return { ok: true, sameSite: 'Strict', sameSiteReason: '' };
+      // Read off a header the real builder makes, never typed in.
+      const made = buildSessionCookie('probe').split(';').map((x) => x.trim());
+      const sameSite = made.find((x) => /^SameSite=/i.test(x))?.split('=')[1] ?? '';
+      return { ok: true, sameSite, sameSiteReason: SAME_SITE_REASONS[sameSite] ?? '' };
     },
 
     /** Where the sign-in callback sends the browser: a fixed path, never a token or session id. */
@@ -165,7 +174,7 @@ export function createWave2(svc: any, deps: any): any {
     accounts: svc.accounts,
     brand: svc.brand,
     passkeys: svc.passkeys,
-    recovery: { async channels() { return ['email']; } },
+    recovery: { async channels() { return svc.recovery.channels(); } },
     audit: svc.audit,
     logs: svc.logs,
     validAfter: svc.validAfter,
