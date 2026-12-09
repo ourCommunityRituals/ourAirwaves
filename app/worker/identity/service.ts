@@ -36,6 +36,7 @@ const BOSS_ROLES = new Set(['admin', 'owner']);
 const REQ_WINDOW = 900;
 const REQ_PER_ADDRESS = 3;
 const REQ_PER_SOURCE = 10;
+const CHALLENGE_TTL = 300;
 
 const enc = new TextEncoder();
 const no = (rule: string) => ({ ok: false as const, rule });
@@ -80,6 +81,19 @@ export function createIdentityService(deps: any): any {
   const proofs = new Map<string, { accountId: string; at: number }>();
   const acctFails = new Map<string, { fails: number; lockedUntil: number; last: number }>();
   const reqLog = new Map<string, number[]>();
+  const challenges = new Map<string, { sub: string; at: number }>();
+  const RP_ID: string = deps.rpId ?? 'ow.test';
+  const RP_ORIGIN: string = deps.rpOrigin ?? 'https://identity.ow.test';
+  const newSub: () => string = deps.newSub ?? (() => randHex(16));
+  const eraseHooks: ((sub: string) => void)[] = [];
+  /** A new account's opaque id: never its own id, never an id or sub already held. */
+  function freshSub(id: string): string | undefined {
+    for (let i = 0; i < 5; i++) {
+      const sub = newSub();
+      if (sub !== id && !accounts.has(sub) && !bySub.has(sub)) return sub;
+    }
+    return undefined;
+  }
   const BRAND_HOSTS: Record<string, string> = deps.brandHosts ?? { 'brand-a.ow.test': 'brand-a', 'brand-b.ow.test': 'brand-b', 'brand-c.ow.test': 'brand-c' };
   const counts = new Map<string, number>();
   const auditRows: { sub: string; role: string; at: number; event: string }[] = [];
@@ -200,19 +214,24 @@ export function createIdentityService(deps: any): any {
   const service = {
     accounts: {
       async createMulti(a: any) {
-        const existing = account(a?.id);
+        // An id is looked up as an id only here: an id equal to someone's sub is refused, never resolved to that account.
+        if (bySub.has(String(a?.id))) return no('r1.id_taken');
+        const existing = accounts.get(String(a?.id));
         if (existing) return { ok: true, sub: existing.sub };
         for (const role of a.platformRoles ?? []) if (holdsElsewhere(a.personId, role, undefined)) return no('r12.one_account_per_person');
-        const sub = randHex(16);
+        const sub = freshSub(String(a.id));
+        if (sub === undefined) return no('r1.id_taken');
         accounts.set(a.id, { id: a.id, sub, designations: [], addresses: [...(a.addresses ?? [])], passkeys: [], personId: a.personId, platformRoles: [...(a.platformRoles ?? [])], memberships: (a.memberships ?? []).map((m: any) => ({ brand: m.brand, role: m.role })) });
         bySub.set(sub, a.id);
         return { ok: true, sub };
       },
 
       async create(a: any) {
-        const existing = account(a?.id);
+        if (bySub.has(String(a?.id))) return no('r1.id_taken');
+        const existing = accounts.get(String(a?.id));
         if (existing) return { ok: true, sub: existing.sub };
-        const sub = randHex(16);
+        const sub = freshSub(String(a.id));
+        if (sub === undefined) return no('r1.id_taken');
         const row = {
           id: a.id, sub, brand: a.brand, role: a.role, designations: a.designations ?? [],
           addresses: [...(a.addresses ?? [])], passkeys: [...(a.passkeys ?? [])],
@@ -300,8 +319,11 @@ export function createIdentityService(deps: any): any {
 
       /** Registration options: user verification required, no attestation asked for (R11). */
       async options(a: any) {
-        if (!account(a?.sub)) return no('r11.unknown_account');
-        return { ok: true, challenge: b64url(rand(32)), userVerification: 'required', attestation: 'none' };
+        const acct = account(a?.sub);
+        if (!acct) return no('r11.unknown_account');
+        const challenge = b64url(rand(32));
+        challenges.set(await sha256(challenge), { sub: acct.sub, at: clock.now() });
+        return { ok: true, challenge, rpId: RP_ID, origin: RP_ORIGIN, userVerification: 'required', attestation: 'none' };
       },
 
       async register(a: any) {
@@ -309,6 +331,15 @@ export function createIdentityService(deps: any): any {
         if (!acct) return no('r11.unknown_account');
         if (a.userVerified !== true) return no('r11.user_verification');
         if (a.attestation !== undefined && a.attestation !== 'none') return no('r11.attestation');
+        // The await comes first; the challenge check and its spend are one synchronous block.
+        const ch = await sha256(String(a.challenge ?? ''));
+        const row = challenges.get(ch);
+        if (!row || row.sub !== acct.sub || clock.now() - row.at >= CHALLENGE_TTL) return no('r11.challenge');
+        challenges.delete(ch);
+        if (a.origin !== RP_ORIGIN) return no('r11.origin');
+        if (a.rpId !== RP_ID) return no('r11.rp_id');
+        const credentialId = String(a.credentialId);
+        if ([...accounts.values()].some((x: any) => x.passkeys.includes(credentialId)) || passkeyRows.some((r) => same(String(r.credentialId), String(credentialId)))) return no('r11.credential_taken');
         acct.passkeys.push(String(a.credentialId));
         passkeyRows.push({ sub: acct.sub, credentialId: String(a.credentialId), at: clock.now() });
         return { ok: true, sub: acct.sub };
@@ -371,7 +402,7 @@ export function createIdentityService(deps: any): any {
         if (verifierHash === undefined || !same(verifierHash, row.challenge)) return no('r3.pkce');
         row.used = true;
         const acct = account(row.accountId);
-        if (!acct) return no('r1.erased');
+        if (!acct) { diag('erased'); return no('r3.code_unknown'); }
         const iat = issueTime(acct.sub);
         pruneFamilies();
         const family = { id: randHex(16), sub: acct.sub, app: clients[row.clientId].app, ended: false, createdAt: clock.now(), lastUsed: clock.now(), issuedAt: new Map<string, number>(), member: row.member as { brand: string; role: string } | undefined };
@@ -391,8 +422,8 @@ export function createIdentityService(deps: any): any {
         if (slot === 'down') return no('r6.store_down');
         if (slot === 'limit') return no('r6.limit');
         const acct = account(a.accountId);
-        if (acct && erased.has(acct.id)) { refund(key); return no('r1.erased'); }
-        if (!acct && erased.has(String(a.accountId))) { refund(key); return no('r1.erased'); }
+        // An erased account answers exactly like an unknown one; only the diagnostic log keeps the word.
+        if (erased.has(String(a.accountId)) || (acct && erased.has(acct.id))) { diag('erased'); return no('r6.bad_credential'); }
         // Failures count per account across every address bucket; past the cap the account waits, longer each time.
         if (acct && accountLocked(acct.id)) { refund(key); return no('r6.limit'); }
         if (acct && (await verifyCredential(a.credential, acct))) {
@@ -420,7 +451,7 @@ export function createIdentityService(deps: any): any {
       const stamp = stampOf(family.sub);
       if (stamp !== undefined && family.issuedAt.get(h)! <= stamp) return no('r1.valid_after');
       const acct = account(family.sub);
-      if (!acct) return no('r1.erased');
+      if (!acct) { diag('erased'); return no('r1.refresh_unknown'); }
       // The membership as it is now, not the one cached when the family began.
       if (family.member) {
         const m = acct.memberships?.find((x: any) => x.brand === family.member.brand);
@@ -497,8 +528,10 @@ export function createIdentityService(deps: any): any {
       async issue(a: any) {
         // As in owner recovery: every contact already on the profile is told, the new address gets the link.
         const acct = account(a.sub);
-        for (const to of acct?.addresses ?? []) await mailer.send({ to, kind: 'claim_notice' });
-        for (const target of acct?.passkeys ?? []) await notifier.notify({ kind: 'passkey', target });
+        if (a.notify !== false) {
+          for (const to of acct?.addresses ?? []) await mailer.send({ to, kind: 'claim_notice' });
+          for (const target of acct?.passkeys ?? []) await notifier.notify({ kind: 'passkey', target });
+        }
         const secret = b64url(rand(32));
         enrolLinks.set(await sha256(secret), { sub: String(a.sub), issuedAt: clock.now(), used: false });
         await mailer.send({ to: a.address, kind: 'enrolment_link', secret });
@@ -524,6 +557,14 @@ export function createIdentityService(deps: any): any {
         bySub.delete(acct.sub);
         backupSets.delete(acct.sub);
         for (const [h, l] of links) if (l.sub === acct.sub) links.delete(h);
+        for (const [h, l] of enrolLinks) if (l.sub === acct.sub) enrolLinks.delete(h);
+        for (let i = passkeyRows.length - 1; i >= 0; i--) if (passkeyRows[i]!.sub === acct.sub) passkeyRows.splice(i, 1);
+        for (const f of [...families.values()]) if (f.sub === acct.sub) dropFamily(f);
+        for (const [h, c] of challenges) if (c.sub === acct.sub) challenges.delete(h);
+        for (const [h, p] of proofs) if (p.accountId === acct.id) proofs.delete(h);
+        pendingOwner.delete(acct.sub);
+        acctFails.delete(acct.id);
+        for (const hook of eraseHooks) hook(acct.sub);
         return { ok: true };
       },
     },
@@ -535,6 +576,9 @@ export function createIdentityService(deps: any): any {
     },
 
     limits: { failedAttempts: FAILED_ATTEMPTS },
+
+    /** Surfaces built over the service register here to clear their own rows when an account is erased. */
+    onErase(fn: (sub: string) => void) { eraseHooks.push(fn); },
 
     recovery: {
       delaySeconds: OWNER_DELAY,
@@ -553,7 +597,7 @@ export function createIdentityService(deps: any): any {
         const allowed = takeRequestSlot(`addr:${address}`, REQ_PER_ADDRESS) && takeRequestSlot(`src:${addressBucket(String(a?.source ?? 'none'))}`, REQ_PER_SOURCE);
         await sleep(250);
         if (acct && allowed) {
-          links.set(h, { sub: acct.sub, issuedAt: clock.now(), used: false });
+          links.set(h, { sub: acct.sub, issuedAt: clock.now(), used: false, address });
           // Sent after the answer: the caller does not wait for the mail, known address or not.
           void (async () => { try { await mailer.send({ to: address, kind: 'recovery_link', secret }); } catch { /* a failed send is the mailer's to report */ } })();
         }
@@ -569,7 +613,9 @@ export function createIdentityService(deps: any): any {
         const acct = account(row.sub);
         if (!acct) return no('r5.link_unknown');
         if (acct.role === 'admin') return startOwner(acct);
-        return { ok: true, status: 'recovered', sub: acct.sub };
+        // A plain recovery opens a re-enrolment, never a session: the enrolment link goes to the address that asked.
+        await service.enrolment.issue({ sub: acct.sub, address: row.address, notify: false });
+        return { ok: true, status: 'enrolment_link_sent' };
       },
 
       async start(a: any) {

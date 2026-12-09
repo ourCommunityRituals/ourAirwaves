@@ -122,6 +122,8 @@ export function createWave2(svc: any, deps: any): any {
   const legacySessions = new Map<string, string>();
   const reports: { profileId: string; note: string }[] = [];
   const pending = new Map<string, { profileId: string; address: string; starterSub: string; starterPerson: unknown; starterAddresses: string[]; at: number }>();
+  // An erased profile's pending claims go with it.
+  svc.onErase((sub: string) => { for (const [k, c] of pending) if (profiles.get(c.profileId)?.sub === sub) pending.delete(k); });
   const CLAIM_SECONDS = 24 * 60 * 60;
   const MAX_PENDING = 20;
   const heldBy = (addresses: string[], address: string) => addresses.some((x) => x.toLowerCase() === address.trim().toLowerCase());
@@ -219,7 +221,9 @@ export function createWave2(svc: any, deps: any): any {
       // Spend the link first (one atomic step), then register: a parallel call finds it gone.
       const spent = await svc.enrolment.consume({ secret: a.secret });
       if (!spent.ok) return spent;
-      const r = await passkeys.register({ sub: link.sub, credentialId: a.credentialId, userVerified: a.userVerified, attestation: 'none' });
+      // The browser would bring the challenge, origin and rp id; this library stands in for it.
+      const o = await passkeys.options({ sub: link.sub });
+      const r = await passkeys.register({ sub: link.sub, credentialId: a.credentialId, userVerified: a.userVerified, attestation: 'none', challenge: o.challenge, origin: o.origin, rpId: o.rpId });
       if (!r.ok) return r;
       const p = [...profiles.values()].find((x) => x.sub === link.sub);
       if (p) p.claimed = true;
