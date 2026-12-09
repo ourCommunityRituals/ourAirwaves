@@ -1,64 +1,110 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// Hardening item 3 (Jon's review of #69): legacy.adminClaim believes the string by === 'admin'.
-// claimByAdmin is the checked path a route may use: a real admin session plus recorded out-of-band proof.
+// Hardening item 3 (Jon's review of #69 and #73). legacy.adminClaim believes the string by === 'admin'.
+// The checked path: a platform profile-recovery role (never a brand admin), proof confirmed by a SECOND
+// person, and an end that sends a single-use enrolment link to the address the person proved, never a
+// passkey set by the admin. The profile is "claimed" only once the person has enrolled.
 import { it, expect } from 'vitest';
 import { redDescribe, world2, must, refusedBy } from './harness';
 import { R2 } from './rule-ids';
 
 const LEGACY = { profileId: 'legacy-9', name: 'DJ Example' };
-const BOSS = { id: 'boss-9', memberships: [{ brand: 'brand-a', role: 'admin' }, { brand: 'brand-b', role: 'junior_admin' }, { brand: 'brand-c', role: 'read_only' }], addresses: ['boss9@mail.test'] };
+const ADDRESS = 'dj.example@mail.test';
 const PROOF = { kind: 'out_of_band', note: 'checked by phone on 9 Dec' };
+const ENROL_SECONDS = 900;
+const mk = (id: string, platformRoles: string[], role = 'read_only') => ({ id, platformRoles, memberships: [{ brand: 'brand-a', role }], addresses: [`${id}@mail.test`] });
 
 async function setup() {
   const w = world2();
   must(await w.w2.legacy.seed(LEGACY), 'seed a name-only profile');
-  must(await w.svc.accounts.createMulti(BOSS), 'create the staff account');
-  const as = async (brand: string) => must(await w.svc.brand.signIn({ accountId: BOSS.id, brand }), `sign in to ${brand}`).sessionId as string;
-  return { ...w, as };
+  for (const a of [mk('rec-1', ['profile_recovery']), mk('rec-2', ['profile_recovery']), mk('brandadmin', [], 'admin'), mk('plain', [])]) {
+    must(await w.svc.accounts.createMulti(a), `create ${a.id}`);
+  }
+  const as = async (id: string) => must(await w.svc.brand.signIn({ accountId: id, brand: 'brand-a' }), `sign ${id} in`).sessionId as string;
+  const begin = async (by = 'rec-1') => await w.w2.legacy.claimByAdmin({ adminSessionId: await as(by), profileId: LEGACY.profileId, address: ADDRESS, proof: PROOF });
+  return { ...w, as, begin };
 }
 
-redDescribe('R12 checked admin claim (OW sign-in)', () => {
-  it('a real admin session plus recorded out-of-band proof claims the profile, and the claim is audited (the base case)', async () => {
-    const { w2, svc, as } = await setup();
-    const r = must(await w2.legacy.claimByAdmin({ adminSessionId: await as('brand-a'), profileId: LEGACY.profileId, proof: PROOF }), 'a checked admin claim');
-    expect.soft((await w2.legacy.get({ profileId: LEGACY.profileId })).claimed, 'the profile is claimed').toBe(true);
+redDescribe('R12 checked profile claim (OW sign-in)', () => {
+  it('two profile-recovery people, proof, and one enrolment link: the full path (the base case)', async () => {
+    const { w2, svc, outbox, as, begin } = await setup();
+    const started = must(await begin('rec-1'), 'the first person starts the claim');
+    expect.soft(started.pending, 'the claim waits for a second person').toBe(true);
+    expect.soft(outbox.filter((m) => m.kind === 'enrolment_link').length, 'no link goes out yet').toBe(0);
+    const done = must(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: started.claimId }), 'the second person confirms');
+    expect.soft(JSON.stringify(done).includes('enrol'), 'the answer carries no link or secret').toBe(false);
+    const mails = outbox.filter((m) => m.kind === 'enrolment_link');
+    expect.soft(mails.length, 'one enrolment link goes out').toBe(1);
+    expect.soft(mails[0]?.to, 'to the address the person proved').toBe(ADDRESS);
+    expect.soft((await w2.legacy.get({ profileId: LEGACY.profileId })).claimed, 'not claimed until the person enrols').toBe(false);
+    const up = must(await w2.legacy.enrol({ secret: mails[0]!.secret, credentialId: 'pk-new', userVerified: true }), 'the person enrols with the link');
+    expect.soft((await w2.legacy.get({ profileId: LEGACY.profileId })).claimed, 'claimed once enrolled').toBe(true);
     const rows = await svc.audit.rows();
-    const row = rows.find((x: any) => x.event === 'admin_claim');
-    expect.soft(row, 'an audit row records the claim').toBeDefined();
-    expect.soft(row?.sub, 'it names the admin, by opaque id').toBe(r.adminSub);
-    expect.soft(JSON.stringify(row ?? {}).includes(PROOF.note), 'the proof note is not copied into the audit row').toBe(false);
+    expect.soft(rows.filter((x: any) => x.event === 'admin_claim').map((x: any) => x.sub).sort(), 'both people are in the audit by opaque id').toEqual([started.adminSub, done.adminSub].sort());
+    expect.soft(JSON.stringify(rows).includes(PROOF.note), 'the note is not in the audit').toBe(false);
+    expect(up.sub).toBeDefined();
+  });
+
+  it('only a platform profile-recovery role may start or confirm: a brand admin or anyone else is refused', async () => {
+    const { w2, as, begin } = await setup();
+    const ok = { profileId: LEGACY.profileId, address: ADDRESS, proof: PROOF };
+    refusedBy(await begin('brandadmin'), R2.recoveryRole, 'a brand admin starting a claim');
+    refusedBy(await begin('plain'), R2.recoveryRole, 'a plain member starting a claim');
+    const started = must(await begin('rec-1'), 'a recovery person starts one (the base case)');
+    refusedBy(await w2.legacy.confirmClaim({ adminSessionId: await as('brandadmin'), claimId: started.claimId }), R2.recoveryRole, 'a brand admin confirming');
+    expect(ok).toBeDefined();
   });
 
   it('a caller who only says they are an admin is refused: no session, an unknown session, or an ended session', async () => {
     const { w2, svc, as } = await setup();
-    const ok = { profileId: LEGACY.profileId, proof: PROOF };
+    const ok = { profileId: LEGACY.profileId, address: ADDRESS, proof: PROOF };
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: undefined, by: 'admin' }), R2.noSession, 'a claim naming admin with no session');
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: 'made-up' }), R2.noSession, 'a claim with an unknown session');
-    const sid = await as('brand-a');
-    must(await svc.sessions.end({ sessionId: sid }), 'end the admin session');
+    const sid = await as('rec-1');
+    must(await svc.sessions.end({ sessionId: sid }), 'end the session');
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: sid }), R2.noSession, 'a claim from an ended session');
   });
 
-  it('only an admin role counts: a junior admin or read-only session is refused', async () => {
-    const { w2, as } = await setup();
-    const ok = { profileId: LEGACY.profileId, proof: PROOF };
-    refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: await as('brand-b') }), R2.adminOnly, 'a junior admin session');
-    refusedBy(await w2.legacy.claimByAdmin({ ...ok, adminSessionId: await as('brand-c') }), R2.adminOnly, 'a read-only session');
+  it('two people, never the same one: the starter cannot confirm, even from a second session', async () => {
+    const { w2, as, begin } = await setup();
+    const started = must(await begin('rec-1'), 'start');
+    refusedBy(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-1'), claimId: started.claimId }), R2.samePerson, 'the starter confirming from a new session');
+    refusedBy(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: 'no-such-claim' }), R2.unknownClaim, 'an unknown claim');
   });
 
-  it('the proof must be recorded: none, the wrong kind, or an empty note is refused, and a refusal claims and audits nothing', async () => {
-    const { w2, svc, as } = await setup();
-    const sid = await as('brand-a');
-    const ok = { adminSessionId: sid, profileId: LEGACY.profileId };
+  it('the proof must be recorded: none, the wrong kind, an empty note, or no address is refused, and nothing is started', async () => {
+    const { w2, outbox, as } = await setup();
+    const sid = await as('rec-1');
+    const ok = { adminSessionId: sid, profileId: LEGACY.profileId, address: ADDRESS, proof: PROOF };
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, proof: undefined }), R2.proofRequired, 'no proof');
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, proof: { kind: 'self_declared', note: 'trust me' } }), R2.proofRequired, 'the wrong kind of proof');
     refusedBy(await w2.legacy.claimByAdmin({ ...ok, proof: { kind: 'out_of_band', note: '   ' } }), R2.proofRequired, 'an empty note');
-    expect.soft((await w2.legacy.get({ profileId: LEGACY.profileId })).claimed, 'still unclaimed').toBe(false);
-    expect.soft((await svc.audit.rows()).some((x: any) => x.event === 'admin_claim'), 'no claim row').toBe(false);
+    refusedBy(await w2.legacy.claimByAdmin({ ...ok, address: '' }), R2.proofRequired, 'no address the person proved');
+    refusedBy(await w2.legacy.claimByAdmin({ ...ok, profileId: 'nobody' }), R2.unknownProfile, 'an unknown profile');
+    expect.soft(outbox.length, 'nothing was sent').toBe(0);
   });
 
-  it('an unknown profile is refused', async () => {
-    const { w2, as } = await setup();
-    refusedBy(await w2.legacy.claimByAdmin({ adminSessionId: await as('brand-a'), profileId: 'nobody', proof: PROOF }), R2.unknownProfile, 'an unknown profile');
+  it('the enrolment link is single-use, short-lived, hashed at rest, and every failure reads the same', async () => {
+    const { w2, svc, clock, outbox, as, begin } = await setup();
+    const started = must(await begin('rec-1'), 'start');
+    must(await w2.legacy.confirmClaim({ adminSessionId: await as('rec-2'), claimId: started.claimId }), 'confirm');
+    const secret = outbox.find((m) => m.kind === 'enrolment_link')!.secret;
+    const dump = JSON.stringify([await svc.debug.dumpStore(), await w2.debug.dumpStore(), await svc.logs.diagnostic()]);
+    expect.soft(dump.includes(String(secret)), 'the link secret is stored and logged nowhere').toBe(false);
+    const bad = await w2.legacy.enrol({ secret: 'wrong', credentialId: 'pk-x', userVerified: true });
+    refusedBy(bad, R2.enrolLink, 'a wrong link');
+    refusedBy(await w2.legacy.enrol({ secret, credentialId: 'pk-x', userVerified: false }), R2.userVerification, 'a right link without user verification');
+    must(await w2.legacy.enrol({ secret, credentialId: 'pk-1', userVerified: true }), 'the right link, once');
+    const used = await w2.legacy.enrol({ secret, credentialId: 'pk-2', userVerified: true });
+    refusedBy(used, R2.enrolLink, 'the same link again');
+    expect.soft(JSON.stringify(used), 'a used link reads the same as a wrong one').toBe(JSON.stringify(bad));
+    const w = await setup();
+    const s2 = must(await w.begin('rec-1'), 'start again');
+    must(await w.w2.legacy.confirmClaim({ adminSessionId: await w.as('rec-2'), claimId: s2.claimId }), 'confirm again');
+    const sec2 = w.outbox.find((m) => m.kind === 'enrolment_link')!.secret;
+    w.clock.advance(ENROL_SECONDS + 1);
+    const late = await w.w2.legacy.enrol({ secret: sec2, credentialId: 'pk-3', userVerified: true });
+    refusedBy(late, R2.enrolLink, 'an expired link');
+    expect.soft(JSON.stringify(late), 'an expired link reads the same as a wrong one').toBe(JSON.stringify(bad));
+    expect(clock).toBeDefined();
   });
 });
