@@ -7,6 +7,10 @@ import { R2 } from './rule-ids';
 
 const IDLE = 30 * 60;
 const ABSOLUTE = 12 * 60 * 60;
+// Brand admin and owner sessions (Jon): shorter.
+const ADMIN_IDLE = 15 * 60;
+const ADMIN_ABSOLUTE = 8 * 60 * 60;
+const BOSS = { id: 'boss-1', memberships: [{ brand: 'brand-a', role: 'admin' }], addresses: ['boss@mail.test'] };
 const cookieValue = (header: string) => String(header).split(';')[0]!.split('=').slice(1).join('=');
 
 async function open(world: ReturnType<typeof world2>, who: any = ACCOUNT) {
@@ -81,5 +85,46 @@ redDescribe('R4 session lifetime and sign-out (OW sign-in)', () => {
     must(await w.w2.web.signOut({ cookie: value }), 'sign out');
     const log = JSON.stringify(await w.svc.logs.diagnostic());
     expect.soft(log.includes(value), 'no cookie value in the log').toBe(false);
+  });
+
+  async function adminCookie(w: ReturnType<typeof world2>) {
+    must(await w.svc.accounts.createMulti(BOSS), 'create a brand admin');
+    const t = must(await w.svc.brand.signIn({ accountId: BOSS.id, brand: 'brand-a' }), 'sign the admin into the brand');
+    const c = must(await w.w2.web.sessionCookie({ sessionId: t.sessionId }), 'issue the admin cookie');
+    return { t, value: cookieValue(c.header) };
+  }
+
+  it('a brand admin session has the shorter limits: idle 15 minutes, absolute 8 hours', async () => {
+    const w = world2();
+    const { value } = await adminCookie(w);
+    w.clock.advance(ADMIN_IDLE - 60);
+    must(await w.w2.web.resolve({ cookie: value }), 'an admin cookie just inside the admin idle limit');
+    w.clock.advance(ADMIN_IDLE + 1);
+    refusedBy(await w.w2.web.resolve({ cookie: value }), R2.idle, 'an admin cookie unused for 15 minutes (a contributor cookie would still be alive)');
+    const w2b = world2();
+    const b = await adminCookie(w2b);
+    for (let s = 0; s < ADMIN_ABSOLUTE - 600; s += 600) {
+      w2b.clock.advance(600);
+      must(await w2b.w2.web.resolve({ cookie: b.value }), 'keep using the admin cookie every ten minutes');
+    }
+    w2b.clock.advance(601);
+    refusedBy(await w2b.w2.web.resolve({ cookie: b.value }), R2.absolute, 'a busy admin cookie past 8 hours');
+  });
+
+  it('a session dies on the R1 stamp: erasure, role change and a lost passkey each stop the cookie', async () => {
+    const cases: [string, (w: ReturnType<typeof world2>, sub: string) => Promise<any>][] = [
+      ['erasure', (w, sub) => w.svc.erasure.erase({ sub })],
+      ['role change', (w, sub) => w.svc.roles.change({ sub, role: 'read_only' })],
+      ['lost passkey', (w, sub) => w.svc.passkeys.markLost({ sub })],
+    ];
+    for (const [name, act] of cases) {
+      const w = world2();
+      const { t, value } = await open(w);
+      must(await w.w2.web.resolve({ cookie: value }), `the cookie works before ${name} (the base case)`);
+      w.clock.advance(1);
+      must(await act(w, t.sub), name);
+      w.clock.advance(1);
+      refusedBy(await w.w2.web.resolve({ cookie: value }), R2.sessionEnded, `the cookie after ${name}`);
+    }
   });
 });
