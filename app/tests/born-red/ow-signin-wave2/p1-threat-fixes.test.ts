@@ -83,7 +83,9 @@ redDescribe('P1 threat fixes (OW sign-in)', () => {
     const unknown = must(await w.svc.recovery.start({ address: 'nobody@mail.test' }), 'start for an unknown address');
     expect.soft(typeof started.secret === 'string' && started.secret.length >= 32, 'start hands the requester a secret').toBe(true);
     expect.soft(Object.keys(unknown).sort(), 'an unknown address gets the same shape of answer').toEqual(Object.keys(started).sort());
+    const second = must(await w.svc.recovery.start({ address: 'o9a@mail.test' }), 'a second start by someone else');
     w.clock.advance(w.svc.recovery.delaySeconds);
+    refusedBy(await w.svc.recovery.complete({ sub: OWNER.id, secret: second.secret }), R2.recoverySecret, 'the second starter taking the recovery over');
     refusedBy(await w.svc.recovery.complete({ sub: OWNER.id }), R2.recoverySecret, 'complete with only the sub');
     refusedBy(await w.svc.recovery.complete({ sub: OWNER.id, secret: 'guess' }), R2.recoverySecret, 'complete with a wrong secret');
     must(await w.svc.recovery.complete({ sub: OWNER.id, secret: started.secret }), 'complete with the secret from start (the base case)');

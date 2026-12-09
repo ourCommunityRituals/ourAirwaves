@@ -92,9 +92,9 @@ redDescribe('R5 recovery (OW sign-in service)', () => {
     expect.soft(started.status, 'the owner recovery is waiting').toBe('waiting');
     const told = new Set([...outbox.map((m) => `address:${m.to}`), ...notices.map((n) => `${n.kind}:${n.target}`)]);
     for (const t of ['address:o1@mail.test', 'address:o2@mail.test', 'passkey:pk-1', 'passkey:pk-2']) expect.soft(told.has(t), `notice sent to ${t}`).toBe(true);
-    refusedBy(await svc.recovery.complete({ sub: OWNER.id }), R.delay, 'finishing before the delay');
+    refusedBy(await svc.recovery.complete({ sub: OWNER.id, secret: started.secret }), R.delay, 'finishing before the delay');
     clock.advance(Number.isFinite(delay) ? delay : 0);
-    must(await svc.recovery.complete({ sub: OWNER.id }), 'finishing after the delay');
+    must(await svc.recovery.complete({ sub: OWNER.id, secret: started.secret }), 'finishing after the delay');
   });
 
   it('using a backup code on an owner account triggers the same delay and notices', async () => {
