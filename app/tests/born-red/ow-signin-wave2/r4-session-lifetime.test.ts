@@ -54,7 +54,7 @@ redDescribe('R4 session lifetime and sign-out (OW sign-in)', () => {
     expect.soft(/Max-Age=0/i.test(h), 'and expires it now').toBe(true);
     for (const a of ['Secure', 'HttpOnly', 'Path=/', 'SameSite=']) expect.soft(h.includes(a), `the clearing header keeps ${a}`).toBe(true);
     refusedBy(await w.w2.web.resolve({ cookie: value }), R2.unknownCookie, 'the signed-out cookie');
-    const again = await w.svc.sessions.refresh({ refreshToken: t.refreshToken });
+    const again = await w.svc.refresh({ refreshToken: t.refreshToken });
     expect.soft(again.ok, 'the refresh token no longer works').toBe(false);
     expect.soft(again.rule, 'because the session ended').toBe('r1.session_ended');
   });

@@ -15,6 +15,9 @@ const SAME_SITE_REASONS: Record<string, string> = {
   Lax: 'Lax: the cookie must ride the top-level sign-in return redirect from another site.',
 };
 const buildSessionCookie = (value: string) => `${SESSION_COOKIE}=${value}; Path=/; Secure; HttpOnly; SameSite=${SAME_SITE}`;
+/** Cookie lifetimes (proposed; Jon confirms): idle 30 minutes, absolute 12 hours. */
+const IDLE_SECONDS = 30 * 60;
+const ABSOLUTE_SECONDS = 12 * 60 * 60;
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** The sign-in page: plain HTML, no script, no storage, nothing from another origin. */
@@ -30,18 +33,39 @@ export function createWave2(svc: any, deps: any): any {
   const credentials = createServiceCredentials({ clock: deps.clock });
 
   // ---- R4: the session cookie holds an opaque id that maps to the session, never the token ----
-  const cookies = new Map<string, string>();
+  const cookies = new Map<string, { sessionId: string; createdAt: number; lastSeen: number }>();
 
   const web = {
     async sessionCookie(a: any) {
       const value = randHex(16);
-      cookies.set(value, String(a?.sessionId));
+      const at = deps.clock.now();
+      cookies.set(value, { sessionId: String(a?.sessionId), createdAt: at, lastSeen: at });
       return { ok: true, header: buildSessionCookie(value) };
     },
 
-    /** NOT BUILT: lifetime and sign-out for the cookie (hardening item 2). */
-    async resolve(_a: any) { return no('not_built'); },
-    async signOut(_a: any) { return no('not_built'); },
+    /** A cookie to its session: refused when unknown, idle, past its absolute life, or when the service has ended the session. */
+    async resolve(a: any) {
+      const v = String(a?.cookie ?? '');
+      const c = cookies.get(v);
+      if (!c) return no('r4.unknown_cookie');
+      const now = deps.clock.now();
+      if (now - c.createdAt >= ABSOLUTE_SECONDS) { cookies.delete(v); return no('r4.absolute'); }
+      if (now - c.lastSeen >= IDLE_SECONDS) { cookies.delete(v); return no('r4.idle'); }
+      const live = await svc.sessions.alive({ sessionId: c.sessionId });
+      if (!live.alive) { cookies.delete(v); return no('r4.session_ended'); }
+      c.lastSeen = now;
+      return { ok: true, sessionId: c.sessionId };
+    },
+
+    /** Sign out: ends the session in the service, forgets the cookie, and sends the header that clears it. */
+    async signOut(a: any) {
+      const v = String(a?.cookie ?? '');
+      const c = cookies.get(v);
+      if (!c) return no('r4.unknown_cookie');
+      await svc.sessions.end({ sessionId: c.sessionId });
+      cookies.delete(v);
+      return { ok: true, header: `${SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=${SAME_SITE}; Max-Age=0` };
+    },
 
     async describe() {
       // Read off a header the real builder makes, never typed in.

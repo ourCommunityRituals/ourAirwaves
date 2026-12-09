@@ -340,6 +340,12 @@ export function createIdentityService(deps: any): any {
     },
 
     sessions: {
+      /** Whether a session is still live in the service: not ended, not reused, not erased. */
+      async alive(a: any) {
+        const f = families.get(a?.sessionId);
+        return { ok: true, alive: !!f && !f.ended && !!account(f.sub) };
+      },
+
       async end(a: any) {
         const f = families.get(a?.sessionId);
         if (!f || (a.sub !== undefined && f.sub !== a.sub && account(a.sub)?.sub !== f.sub)) return no('r1.session_unknown');
