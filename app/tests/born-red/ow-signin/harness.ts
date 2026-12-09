@@ -35,7 +35,14 @@ export function makeWorld() {
     limitStore,
   };
   const svc = createIdentityService(deps);
-  return { svc, clock, outbox, notices, sleeps, limitStore };
+  // A sign-in start needs the one-use proof a successful attempt returns (threat pass item 1).
+  // Most tests are about other rules, so their start goes through attempt first; rawStart is the real one.
+  const rawStart = svc.signIn.start.bind(svc.signIn);
+  svc.signIn.start = async (a: any) => {
+    const tried: any = await svc.signIn.attempt({ accountId: a?.accountId, address: 'harness', credential: { kind: 'passkey', proof: 'valid' } });
+    return rawStart({ ...a, proof: tried?.proof });
+  };
+  return { svc, rawStart, clock, outbox, notices, sleeps, limitStore };
 }
 
 /**
