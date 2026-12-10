@@ -94,6 +94,15 @@ Vision lives in OCR-docs `docs/OCR_VISION.md` only.
 
 ---
 
+## Environment: staging, not the owner's computer
+
+A standing order from the owner (2026-11-14) for every session.
+
+- **Staging is the environment of record.** Work is run and checked against staging (`stg.oursharedevents.com`, `stg.ourwkrp.com`). A result counts when it is seen on staging, or in the CI that deploys to it.
+- **Never the owner's own computer.** Do not ask the owner to run, build, seed or check anything on their machine, and do not plan work that depends on it. A throwaway worker inside a CI job or a session's own container is a test rig: it can support a result, and it does not stand in for staging.
+- **One exception: a private showcase instance.** Its data file and built pages stay private. They are never committed, loaded into staging or published until the owner says the people named in them have agreed.
+- **This grants nothing else.** Staging changes only through CI after a merge to `main`. Who merges, who deploys and who holds credentials are unchanged, and production is not staging.
+
 ## Thread limits: budget, three tries, one owner per PR
 
 A standing order from the owner (2026-11-27) for every session.
@@ -119,6 +128,6 @@ All production-grade decisions follow the CCR (Critical, Conservative, Recursive
 ---
 
 *Derived from OCR-docs/docs/OCR_VISION.md and the self-serve proposal*
-*Last updated: November 26 2026 (self-serve front door, owner decision)*
+*Last updated: December 10 2026 (v2: owner standing order of 2026-11-14 added; earlier: November 26 2026, self-serve front door, owner decision)*
 *Owner: Matt*
-*Status: ACTIVE*
+*Status: edited 2026-12-10, awaiting human review.*

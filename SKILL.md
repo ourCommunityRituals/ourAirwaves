@@ -25,7 +25,7 @@ User says: "self-serve", "account", "tier", "limits", "look editor", "skins", "f
 User says: "fork", "new client", "client setup", "deploy client"
 
 ### Steps
-1. Read OCR-docs `docs/VISION.md` for white label context
+1. Read OCR-docs `docs/OCR_VISION.md` for white label context
 2. Define client requirements: tier (Mid/Enterprise), custom domain, branding
 3. Fork OSE into client workspace
 4. Configure per-client environment: secrets, domain, feature flags, branding assets
@@ -40,7 +40,7 @@ User says: "fork", "new client", "client setup", "deploy client"
 User says: "onboarding", "runbook", "how to deploy", "new deployment"
 
 ### Steps
-1. Read OCR-docs `docs/VISION.md` for deployment context
+1. Read OCR-docs `docs/OCR_VISION.md` for deployment context
 2. Read OSM `SKILL.md` for franchise knowledge
 3. Define step-by-step deployment process:
    - Environment provisioning
@@ -59,7 +59,7 @@ User says: "onboarding", "runbook", "how to deploy", "new deployment"
 User says: "environment schema", "client config", "env setup", "configuration"
 
 ### Steps
-1. Read OCR-docs `docs/VISION.md` for product registry
+1. Read OCR-docs `docs/OCR_VISION.md` for product registry
 2. Read OSE `CLAUDE.md` for secrets and environment variables
 3. Define per-client environment schema: required vars, optional vars, tier-dependent vars
 4. Define secrets management per client
