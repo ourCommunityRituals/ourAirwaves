@@ -1,9 +1,11 @@
 # .github/workflows/docs-ci.yml
 # Docs-as-code CI: markdown lint + required-file check.
-# Inlined from OCR-docs/.github/workflows/docs-ci.yml because private-to-private
-# workflow_call never resolved (0s failures since 2026-04-05). Keep in sync with
-# OCR-docs reusable; when workflow_call access is unblocked, switch back to a
-# thin wrapper.
+# Thin caller. The steps live once in the hub, in
+# ourCommunityRituals/.github/workflows/docs-ci.reusable.yml. See
+# scripts/ci/reusable/README.md in the hub for the pin runbook.
+#
+# The commit on the uses: line below is the second hub pin. It moves only by a
+# pull request that a person reads, never by the weekly pin-bump bot.
 
 name: Docs CI
 
@@ -15,61 +17,14 @@ on:
     paths: ['**/*.md', '.github/workflows/docs-ci.yml']
   workflow_dispatch:
 
-# Pin bash explicitly (harmless on ubuntu-24.04, whose default is already
-# bash) so the run steps are shell-deterministic regardless of runner.
-defaults:
-  run:
-    shell: bash
+permissions:
+  contents: read
 
 jobs:
   lint-and-check:
     name: Markdown lint + DAC compliance
-    # GitHub-hosted (migrated off the self-hosted fleet, OSE-953).
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check required files exist
-        env:
-          REQUIRED_FILES: 'CLAUDE.md,README.md,SKILL.md'
-        run: |
-          IFS=',' read -ra FILES <<< "$REQUIRED_FILES"
-          MISSING=0
-          for FILE in "${FILES[@]}"; do
-            FILE=$(echo "$FILE" | xargs)
-            if [ ! -f "$FILE" ]; then
-              echo "::error::Required file missing: $FILE"
-              MISSING=$((MISSING + 1))
-            else
-              echo "Found: $FILE"
-            fi
-          done
-          if [ "$MISSING" -gt 0 ]; then
-            echo "::error::$MISSING required file(s) missing"
-            exit 1
-          fi
-
-      - name: Install markdownlint
-        run: npm install -g markdownlint-cli
-
-      - name: Lint markdown files
-        run: |
-          markdownlint '**/*.md' \
-            --disable MD013 MD033 MD024 MD036 MD041 MD025 \
-            || true
-
-      - name: Check for broken internal links
-        run: |
-          # Don't fail — just warn. Cross-repo links are expected unresolvable.
-          # Use -oE (ERE); -oP needs UTF-8 locale which Git-bash on Windows
-          # self-hosted does not provide.
-          grep -roh '\[.*\]([^http][^)]*\.md)' --include='*.md' . \
-            | grep -oE '\(([^)]+)\)' \
-            | tr -d '()' \
-            | sort -u \
-            | while read -r LINK; do
-                if [ ! -f "$LINK" ]; then
-                  echo "::warning::Broken link: $LINK"
-                fi
-              done \
-            || true
+    permissions:
+      contents: read
+    uses: ourCommunityRituals/ourCommunityRituals/.github/workflows/docs-ci.reusable.yml@180f0aa63d296d462898a02c0e157a76cc3ceafc
+    with:
+      required_files: 'CLAUDE.md,README.md,SKILL.md'
